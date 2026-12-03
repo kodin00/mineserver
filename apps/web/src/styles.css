@@ -2574,3 +2574,46 @@ label small,
     grid-row: 2;
   }
 }
+
+.backup-picker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.backup-picker .world-drop-zone {
+  min-height: 120px;
+  padding: 18px;
+}
+
+.backup-picker-details,
+.world-export-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.backup-picker-details small,
+.world-export-status small {
+  color: var(--muted);
+}
+
+.backup-picker-details small {
+  flex: 1 1 230px;
+}
+
+.world-export-status {
+  padding: 16px 20px;
+}
+
+.world-export-status > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.world-export-status small {
+  overflow-wrap: anywhere;
+}

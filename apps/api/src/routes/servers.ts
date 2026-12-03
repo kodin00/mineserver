@@ -1,5 +1,6 @@
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { FastifyInstance } from "fastify";
 import {
   ConsoleCommandSchema,
@@ -8,11 +9,21 @@ import {
   ServerConfigSchema,
   WhitelistActionSchema,
   addonKind,
+  type ServerConfig,
 } from "@mineserver/shared";
-import { ensureAddonsReadable, listAddons } from "../addons.js";
-import { createBackup } from "../backups.js";
+import {
+  createTempUpload,
+  ensureAddonsReadable,
+  listAddons,
+} from "../addons.js";
+import {
+  createBackup,
+  extractBackupUpload,
+  isBackupFilename,
+} from "../backups.js";
 import { instancePaths, writeCompose } from "../compose.js";
 import { config } from "../config.js";
+import { resolveLevelName } from "../datapacks.js";
 import type { AppContext } from "../app.js";
 import {
   requireServer,
@@ -76,31 +87,95 @@ export async function serversRoutes(
   );
 
   app.post("/api/servers", async (request, reply) => {
-    const parsed = CreateServerSchema.parse(request.body);
-    const { acceptEula: _acceptEula, ...input } = parsed;
-    const serverConfig = ServerConfigSchema.parse(input);
-    if (store.getServerByPort(serverConfig.port)) {
-      throw Object.assign(
-        new Error(`Port ${serverConfig.port} is already assigned`),
-        {
-          statusCode: 409,
-        },
-      );
-    }
-    const id = crypto.randomUUID();
-    const slug = uniqueSlug(store, serverConfig.name);
-    const paths = instancePaths(config.instancesRoot, id);
-    store.insertServer(id, slug, serverConfig);
+    let body = request.body;
+    let upload: { path: string; filename: string } | undefined;
     try {
-      await writeCompose(id, serverConfig, paths);
-    } catch (error) {
-      store.deleteServer(id);
-      await rm(paths.root, { recursive: true, force: true });
-      throw error;
+      if (request.isMultipart()) {
+        for await (const part of request.parts({
+          limits: { files: 1, fields: 1 },
+        })) {
+          if (part.type === "field") {
+            if (
+              part.fieldname !== "config" ||
+              typeof part.value !== "string" ||
+              part.valueTruncated
+            ) {
+              throw httpError("Invalid server settings", 400);
+            }
+            try {
+              body = JSON.parse(part.value);
+            } catch {
+              throw httpError("Invalid server settings", 400);
+            }
+            continue;
+          }
+          if (part.fieldname !== "backup" || !isBackupFilename(part.filename)) {
+            throw httpError(
+              "Choose a server backup ZIP, .tgz, or .tar.gz file",
+              400,
+            );
+          }
+          const temp = await createTempUpload(config.tempRoot);
+          upload = { path: temp.path, filename: part.filename };
+          await pipeline(part.file, temp.stream);
+          if (part.file.truncated) {
+            throw httpError("Upload exceeds the configured size limit", 413);
+          }
+        }
+        if (!upload) throw httpError("Choose a server backup file", 400);
+      }
+
+      const { acceptEula: _acceptEula, ...input } =
+        CreateServerSchema.parse(body);
+      let serverConfig: ServerConfig = input;
+      if (store.getServerByPort(serverConfig.port)) {
+        throw httpError(`Port ${serverConfig.port} is already assigned`, 409);
+      }
+
+      const id = crypto.randomUUID();
+      const paths = instancePaths(config.instancesRoot, id);
+      try {
+        if (upload) {
+          await extractBackupUpload(upload.path, upload.filename, paths.data);
+          const levelName = await resolveLevelName(paths.data, serverConfig);
+          const levelFile = await stat(
+            path.join(paths.data, levelName, "level.dat"),
+          ).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT" && error.code !== "ENOTDIR")
+              throw error;
+            return null;
+          });
+          if (!levelFile?.isFile()) {
+            throw httpError(
+              `The archive is missing ${levelName}/level.dat. Choose a server backup from the Backups tab and check any level-name override.`,
+              400,
+            );
+          }
+          serverConfig = {
+            ...serverConfig,
+            customProperties: {
+              ...serverConfig.customProperties,
+              "level-name": levelName,
+            },
+          };
+        }
+
+        await writeCompose(id, serverConfig, paths);
+        store.insertServer(
+          id,
+          uniqueSlug(store, serverConfig.name),
+          serverConfig,
+        );
+      } catch (error) {
+        await rm(paths.root, { recursive: true, force: true });
+        throw error;
+      }
+      return reply
+        .code(201)
+        .send(await serverSummary(requireServer(store, id), docker));
+    } finally {
+      if (upload) await rm(upload.path, { force: true });
     }
-    return reply
-      .code(201)
-      .send(await serverSummary(store.getServer(id)!, docker));
   });
 
   app.get<{ Params: { id: string } }>("/api/servers/:id", async (request) => {
