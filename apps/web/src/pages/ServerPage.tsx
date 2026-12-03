@@ -257,7 +257,7 @@ export function ServerPage() {
       )}
       {activeTab === "files" && <FilesTab server={server} />}
       {activeTab === "world" && (
-        <WorldsTab server={server} refreshServer={load} />
+        <WorldsTab key={server.id} server={server} refreshServer={load} />
       )}
       {activeTab === "backups" && (
         <BackupsTab server={server} refreshServer={load} />

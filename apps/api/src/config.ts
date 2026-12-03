@@ -102,3 +102,7 @@ export const config = {
   instancesRoot: path.join(parsed.DATA_ROOT, "instances"),
   tempRoot: path.join(parsed.DATA_ROOT, ".tmp"),
 };
+
+export function worldExportsDirectory(): string {
+  return path.join(config.tempRoot, "world-exports");
+}

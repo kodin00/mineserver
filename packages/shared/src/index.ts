@@ -270,6 +270,18 @@ export interface WorldInfo {
   canImport: boolean;
 }
 
+export type WorldExportStatus =
+  | { state: "idle" }
+  | { state: "preparing" }
+  | { state: "failed"; message: string }
+  | {
+      state: "ready";
+      id: string;
+      filename: string;
+      size: number;
+      expiresAt: string;
+    };
+
 export const serverStates = [
   "running",
   "stopped",

@@ -1,8 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hash } from "@node-rs/argon2";
 import { composeUserAgent } from "@mineserver/shared";
 import { instancePaths, writeCompose } from "./compose.js";
-import { config } from "./config.js";
+import { config, worldExportsDirectory } from "./config.js";
 import { Store } from "./db.js";
 import { ComposeManager } from "./docker.js";
 import { JobRunner } from "./jobs.js";
@@ -16,6 +16,7 @@ export async function createContext(): Promise<AppContext> {
     mkdir(config.DATA_ROOT, { recursive: true }),
     mkdir(config.instancesRoot, { recursive: true }),
     mkdir(config.tempRoot, { recursive: true }),
+    rm(worldExportsDirectory(), { recursive: true, force: true }),
   ]);
   const store = new Store(config.databasePath);
   if (!store.getAdmin()) store.createAdmin(await hash(config.ADMIN_PASSWORD));

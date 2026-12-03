@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, LoaderCircle, Save } from "lucide-react";
 import {
   ServerConfigSchema,
@@ -123,11 +123,15 @@ function describeError(error: unknown): string {
 export function ServerForm({
   initial,
   submitLabel,
+  savingLabel,
+  beforeFields,
   requireEula,
   onSubmit,
 }: {
   initial: ServerConfig;
   submitLabel: string;
+  savingLabel?: string;
+  beforeFields?(saving: boolean): ReactNode;
   requireEula?: boolean;
   onSubmit(value: ServerConfig, acceptEula: boolean): Promise<void>;
 }) {
@@ -181,6 +185,7 @@ export function ServerForm({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (saving) return;
     // The EULA checkbox is a custom control, so enforce what `required` did.
     if (requireEula && !acceptEula) {
       setEulaError(true);
@@ -218,6 +223,7 @@ export function ServerForm({
   return (
     <form className="settings-form" onSubmit={submit}>
       {error && <ErrorBanner message={error} />}
+      {beforeFields?.(saving)}
       <section className="form-section">
         <div className="section-heading">
           <h2>Server identity</h2>
@@ -597,7 +603,7 @@ export function ServerForm({
           ) : (
             <Save size={17} />
           )}
-          {submitLabel}
+          {saving ? (savingLabel ?? submitLabel) : submitLabel}
         </button>
       </div>
     </form>

@@ -1,14 +1,22 @@
 import path from "node:path";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
+import { extract } from "tar-stream";
 import { ZipArchive } from "archiver";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
 import type { BackupFile, BackupSettings } from "@mineserver/shared";
 import { config } from "./config.js";
 import type { InstancePaths } from "./compose.js";
 import type { ComposeManager } from "./docker.js";
-import { httpError, pathExists, runCommand, safeFilename } from "./utils.js";
+import {
+  httpError,
+  pathExists,
+  resolveWithin,
+  runCommand,
+  safeFilename,
+} from "./utils.js";
 
 const backupPattern = /\.(?:zip|tgz|tar\.gz)$/i;
 const activeBackups = new Set<string>();
@@ -47,24 +55,64 @@ function entryStream(
   });
 }
 
-function safeZipEntry(name: string): string {
+export function isBackupFilename(filename: string): boolean {
+  return backupPattern.test(filename);
+}
+
+function backupEntryPath(destination: string, name: string): string {
   const normalized = name.replace(/\\/g, "/").replace(/^\.\/+/, "");
   const segments = normalized.split("/").filter(Boolean);
   if (
-    !normalized ||
     normalized.startsWith("/") ||
     /^[A-Za-z]:/.test(normalized) ||
     segments.some((segment) => segment === "..")
   ) {
-    throw httpError(`Unsafe ZIP path: ${name}`, 400);
+    throw httpError("Backup contains an unsafe file path", 400);
   }
-  return segments.join("/");
+  return resolveWithin(
+    destination,
+    ...segments.filter((segment) => segment !== "."),
+  );
+}
+
+function backupExtractor(destination: string) {
+  let fileCount = 0;
+  let expandedBytes = 0;
+
+  return async function extractEntry(
+    name: string,
+    directory: boolean,
+    size: number,
+    openStream: () => Promise<
+      NodeJS.ReadableStream | AsyncIterable<Uint8Array>
+    >,
+  ) {
+    const target = backupEntryPath(destination, name);
+    if (directory) {
+      await mkdir(target, { recursive: true });
+      return;
+    }
+
+    fileCount += 1;
+    expandedBytes += size;
+    if (fileCount > config.MAX_ZIP_FILES) {
+      throw httpError("Backup contains too many files (MAX_ZIP_FILES)", 400);
+    }
+    if (expandedBytes > config.MAX_ZIP_EXPANDED_BYTES) {
+      throw httpError("Backup expands beyond MAX_ZIP_EXPANDED_BYTES", 400);
+    }
+
+    await mkdir(path.dirname(target), { recursive: true });
+    await pipeline(
+      await openStream(),
+      createWriteStream(target, { flags: "wx", mode: 0o644 }),
+    );
+  };
 }
 
 async function extractZip(filename: string, destination: string) {
   const zip = await openZip(filename);
-  let fileCount = 0;
-  let expandedBytes = 0;
+  const extractEntry = backupExtractor(destination);
   try {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -73,7 +121,7 @@ async function extractZip(filename: string, destination: string) {
         settled = true;
         reject(error);
       };
-      zip.on("error", fail);
+      zip.on("error", () => fail(httpError("Backup ZIP is invalid", 400)));
       zip.on("end", () => {
         if (!settled) {
           settled = true;
@@ -82,41 +130,16 @@ async function extractZip(filename: string, destination: string) {
       });
       zip.on("entry", (entry: Entry) => {
         void (async () => {
-          const relative = safeZipEntry(entry.fileName);
-          const target = path.join(destination, ...relative.split("/"));
-          const relativeTarget = path.relative(destination, target);
-          if (
-            relativeTarget === ".." ||
-            relativeTarget.startsWith(`..${path.sep}`) ||
-            path.isAbsolute(relativeTarget)
-          ) {
-            throw httpError(`Unsafe ZIP path: ${entry.fileName}`, 400);
-          }
           const mode = (entry.externalFileAttributes >>> 16) & 0xffff;
           if ((mode & 0o170000) === 0o120000) {
             throw httpError("Backup contains a symbolic link", 400);
           }
-          if (entry.fileName.endsWith("/")) {
-            await mkdir(target, { recursive: true });
-          } else {
-            fileCount += 1;
-            expandedBytes += entry.uncompressedSize;
-            if (fileCount > config.MAX_ZIP_FILES) {
-              throw httpError("Backup contains too many files", 400);
-            }
-            if (expandedBytes > config.MAX_ZIP_EXPANDED_BYTES) {
-              throw httpError(
-                "Backup expands beyond the configured limit",
-                400,
-              );
-            }
-            await mkdir(path.dirname(target), { recursive: true });
-            const stream = await entryStream(zip, entry);
-            await pipeline(
-              stream,
-              createWriteStream(target, { flags: "wx", mode: 0o644 }),
-            );
-          }
+          await extractEntry(
+            entry.fileName,
+            entry.fileName.endsWith("/"),
+            entry.uncompressedSize,
+            () => entryStream(zip, entry),
+          );
           zip.readEntry();
         })().catch(fail);
       });
@@ -124,6 +147,69 @@ async function extractZip(filename: string, destination: string) {
     });
   } finally {
     zip.close();
+  }
+}
+
+async function extractLegacyBackup(upload: string, destination: string) {
+  const archive = extract();
+  const extractEntry = backupExtractor(destination);
+  let currentEntry = Promise.resolve();
+  let entryError: Error | undefined;
+
+  archive.on("entry", (header, stream, next) => {
+    currentEntry = (async () => {
+      const directory = header.type === "directory";
+      if (
+        (!directory && header.type !== "file") ||
+        (directory && header.size)
+      ) {
+        throw httpError("Backup contains a link or unsupported entry", 400);
+      }
+      const size = header.size ?? 0;
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw httpError("Backup contains an invalid tar entry", 400);
+      }
+      // streamx supports async iteration on readable streams at runtime.
+      const contents = stream as typeof stream & AsyncIterable<Uint8Array>;
+      await extractEntry(header.name, directory, size, async () => contents);
+      if (directory) stream.resume();
+    })().then(
+      () => next(),
+      (error: Error) => {
+        entryError = error;
+        next(error);
+      },
+    );
+  });
+  try {
+    await pipeline(createReadStream(upload), createGunzip(), archive);
+  } catch {
+    throw (
+      entryError ?? httpError("Unable to read the compressed tar backup", 400)
+    );
+  } finally {
+    await currentEntry;
+  }
+}
+
+export async function extractBackupUpload(
+  upload: string,
+  filename: string,
+  destination: string,
+) {
+  await mkdir(destination, { recursive: true });
+  try {
+    if (filename.toLowerCase().endsWith(".zip")) {
+      await extractZip(upload, destination);
+    } else {
+      await extractLegacyBackup(upload, destination);
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOTDIR" || code === "EISDIR") {
+      throw httpError("Backup contains conflicting file paths", 400);
+    }
+    throw error;
   }
 }
 
@@ -164,7 +250,7 @@ export async function listBackups(directory: string): Promise<BackupFile[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   return Promise.all(
     entries
-      .filter((entry) => entry.isFile() && backupPattern.test(entry.name))
+      .filter((entry) => entry.isFile() && isBackupFilename(entry.name))
       .map(async (entry) => {
         const info = await stat(path.join(directory, entry.name));
         return {
@@ -223,7 +309,7 @@ export async function createBackup(
 
 export async function removeBackup(directory: string, filename: string) {
   const safe = safeFilename(filename);
-  if (!backupPattern.test(safe)) throw httpError("Invalid backup file", 400);
+  if (!isBackupFilename(safe)) throw httpError("Invalid backup file", 400);
   const target = path.join(directory, safe);
   if (!(await pathExists(target))) throw httpError("Backup not found", 404);
   await rm(target);
@@ -236,7 +322,7 @@ export async function restoreBackup(
   docker: ComposeManager,
 ) {
   const safe = safeFilename(filename);
-  if (!backupPattern.test(safe)) throw httpError("Invalid backup file", 400);
+  if (!isBackupFilename(safe)) throw httpError("Invalid backup file", 400);
   const backup = path.join(paths.backups, safe);
   if (!(await pathExists(backup))) throw httpError("Backup not found", 404);
   const state = await docker.status(id, paths);

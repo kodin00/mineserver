@@ -12,7 +12,12 @@ import {
   LoaderCircle,
   Upload,
 } from "lucide-react";
-import type { Operation, ServerSummary, WorldInfo } from "@mineserver/shared";
+import type {
+  Operation,
+  ServerSummary,
+  WorldExportStatus,
+  WorldInfo,
+} from "@mineserver/shared";
 import { api, formatBytes, isDemo } from "../../api";
 import { ConfirmationDialog, ErrorBanner } from "../../components/Layout";
 
@@ -28,7 +33,10 @@ export function WorldsTab({
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportSubmitting, setExportSubmitting] = useState(false);
+  const [prepared, setPrepared] = useState<WorldExportStatus | null>(null);
+  const [exportError, setExportError] = useState("");
+  const exportPath = `/api/servers/${server.id}/world/export`;
   const [operation, setOperation] = useState<Operation | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -47,6 +55,38 @@ export function WorldsTab({
   useEffect(() => {
     void load();
   }, [load, server.state]);
+
+  useEffect(() => {
+    if (isDemo() || exportSubmitting) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+
+    async function loadExport() {
+      try {
+        const status = await api<WorldExportStatus>(`${exportPath}/status`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setPrepared(status);
+        if (status?.state === "preparing") {
+          timer = window.setTimeout(loadExport, 1500);
+        } else if (status?.state === "ready") {
+          const untilExpiry = new Date(status.expiresAt).getTime() - Date.now();
+          timer = window.setTimeout(loadExport, Math.max(1500, untilExpiry));
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          timer = window.setTimeout(loadExport, 3000);
+        }
+      }
+    }
+
+    void loadExport();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [exportPath, exportSubmitting]);
 
   useEffect(() => {
     if (
@@ -104,44 +144,23 @@ export function WorldsTab({
     choose(event.dataTransfer.files.item(0));
   }
 
-  async function exportWorld() {
-    setError("");
-    setMessage("");
+  async function prepareExport() {
+    setExportError("");
     if (isDemo()) {
-      setError("Exporting a world is not available in the demo.");
+      setExportError("Exporting a world is not available in the demo.");
       return;
     }
-    setExporting(true);
+    setExportSubmitting(true);
     try {
-      const response = await fetch(`/api/servers/${server.id}/world/export`, {
-        credentials: "same-origin",
-      });
-      if (!response.ok) {
-        const body = await response
-          .json()
-          .catch(() => ({ error: response.statusText }));
-        throw new Error(body.error ?? response.statusText);
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      const disposition = response.headers.get("content-disposition") ?? "";
-      const match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-      link.href = url;
-      link.download = match
-        ? decodeURIComponent(match[1]!)
-        : `${world?.levelName ?? "world"}.zip`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-      setMessage("World export downloaded.");
+      setPrepared(await api<WorldExportStatus>(exportPath, { method: "POST" }));
     } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "Unable to export world",
+      setExportError(
+        caught instanceof Error
+          ? caught.message
+          : "Unable to prepare the world ZIP",
       );
     } finally {
-      setExporting(false);
+      setExportSubmitting(false);
     }
   }
 
@@ -168,6 +187,7 @@ export function WorldsTab({
     }
   }
 
+  const exporting = exportSubmitting || prepared?.state === "preparing";
   const busy = exporting || operation !== null;
   const stopped = server.state === "stopped" && world?.canImport === true;
 
@@ -202,16 +222,53 @@ export function WorldsTab({
             !world?.exists ||
             !["running", "stopped"].includes(server.state)
           }
-          onClick={() => void exportWorld()}
+          onClick={() => void prepareExport()}
         >
           {exporting ? (
             <LoaderCircle className="spin" size={17} />
           ) : (
             <Download size={17} />
           )}
-          Export world
+          {prepared?.state === "ready" ? "Prepare new ZIP" : "Prepare export"}
         </button>
       </section>
+
+      {exportError && <ErrorBanner message={exportError} />}
+      {!exporting && !exportError && prepared?.state === "failed" && (
+        <ErrorBanner message={prepared.message} />
+      )}
+      {exporting && (
+        <div className="panel world-export-status" role="status">
+          <div>
+            <strong>Preparing world export…</strong>
+            <small>The download will appear here when the ZIP is ready.</small>
+          </div>
+        </div>
+      )}
+      {!exporting && prepared?.state === "ready" && (
+        <div className="panel world-export-status">
+          <div role="status">
+            <strong>World ZIP is ready</strong>
+            <small>
+              {prepared.filename} · {formatBytes(prepared.size)}
+            </small>
+            <small>
+              Available until{" "}
+              {new Date(prepared.expiresAt).toLocaleTimeString([], {
+                hour: "numeric",
+                minute: "2-digit",
+              })}
+            </small>
+          </div>
+          <a
+            className="button primary"
+            href={`${exportPath}/${prepared.id}`}
+            download={prepared.filename}
+          >
+            <Download size={17} /> Download ZIP
+          </a>
+        </div>
+      )}
 
       <section className="panel world-import-panel">
         <div>

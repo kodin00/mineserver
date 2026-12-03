@@ -20,13 +20,15 @@ import {
 import { hash } from "@node-rs/argon2";
 import { listAddons } from "./addons.js";
 import { buildApp } from "./app.js";
+import { createZipFromDirectory } from "./backups.js";
 import { instancePaths } from "./compose.js";
 import { config } from "./config.js";
 import { Store } from "./db.js";
 import type { ComposeManager } from "./docker.js";
 import { JobRunner } from "./jobs.js";
 import type { ModrinthApi } from "./modrinth.js";
-import { sha256 } from "./utils.js";
+import { runCommand, sha256 } from "./utils.js";
+import { inspectWorldZip } from "./worlds.js";
 
 const roots: string[] = [];
 const originalInstancesRoot = config.instancesRoot;
@@ -83,6 +85,198 @@ async function fixture(
   const app = (await buildApp({ store, docker, jobs, modrinth })).app;
   return { app, store, jobs, serverId, sessionToken, csrfToken };
 }
+
+async function serverBackupForm(backup: string, filename: string) {
+  const form = new FormData();
+  form.set(
+    "config",
+    JSON.stringify({
+      name: "Restored server",
+      port: 25566,
+      type: "FABRIC",
+      version: "1.21.4",
+      acceptEula: true,
+    }),
+  );
+  form.set(
+    "backup",
+    new Blob([new Uint8Array(await readFile(backup))]),
+    filename,
+  );
+  const upload = new Request("http://localhost", {
+    method: "POST",
+    body: form,
+  });
+  return {
+    contentType: upload.headers.get("content-type")!,
+    payload: Buffer.from(await upload.arrayBuffer()),
+  };
+}
+
+describe("creating a server from a backup", () => {
+  it.each(["zip", "tgz", "tar.gz"])(
+    "restores a %s backup into a new stopped instance",
+    async (extension) => {
+      const docker = {
+        status: vi.fn(async () => ({ state: "stopped", exists: false })),
+      } as unknown as ComposeManager;
+      const { app, store, serverId, sessionToken, csrfToken } =
+        await fixture(docker);
+      const source = instancePaths(config.instancesRoot, serverId).data;
+      await mkdir(path.join(source, "custom-world"), { recursive: true });
+      await mkdir(path.join(source, "mods"), { recursive: true });
+      await writeFile(
+        path.join(source, "server.properties"),
+        "level-name=custom-world\n",
+      );
+      await writeFile(path.join(source, "custom-world", "level.dat"), "world");
+      await writeFile(path.join(source, "mods", "mod.jar"), "mod");
+      const archive = path.join(
+        path.dirname(config.instancesRoot),
+        `backup.${extension}`,
+      );
+      if (extension === "zip") {
+        await createZipFromDirectory(source, archive);
+      } else {
+        await runCommand("tar", ["-czf", archive, "-C", source, "."]);
+      }
+
+      const body = await serverBackupForm(archive, `backup.${extension}`);
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/servers",
+        headers: {
+          cookie: `ms_session=${sessionToken}`,
+          "x-csrf-token": csrfToken,
+          "content-type": body.contentType,
+        },
+        payload: body.payload,
+      });
+      expect(response.statusCode, response.body).toBe(201);
+      const result = response.json();
+      expect(result).toMatchObject({
+        state: "stopped",
+        containerExists: false,
+        config: {
+          type: "FABRIC",
+          version: "1.21.4",
+          customProperties: { "level-name": "custom-world" },
+        },
+      });
+      expect(result.id).not.toBe(serverId);
+      const target = instancePaths(config.instancesRoot, result.id);
+      expect(
+        await readFile(
+          path.join(target.data, "custom-world", "level.dat"),
+          "utf8",
+        ),
+      ).toBe("world");
+      expect(
+        await readFile(path.join(target.data, "mods", "mod.jar"), "utf8"),
+      ).toBe("mod");
+      expect(await readdir(target.addons)).toEqual([]);
+      expect(await readFile(target.compose, "utf8")).toContain(
+        "level-name=custom-world",
+      );
+      expect(store.listServers()).toHaveLength(2);
+      expect(await readdir(config.tempRoot)).toEqual([]);
+      await app.close();
+    },
+  );
+
+  it("rejects a world-only ZIP and removes the upload and partial instance", async () => {
+    const { app, store, serverId, sessionToken, csrfToken } = await fixture();
+    const world = path.join(config.instancesRoot, serverId, "world-export");
+    await mkdir(world);
+    await writeFile(path.join(world, "level.dat"), "world");
+    const archive = path.join(world, "..", "world.zip");
+    await createZipFromDirectory(world, archive);
+    const body = await serverBackupForm(archive, "world.zip");
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/servers",
+      headers: {
+        cookie: `ms_session=${sessionToken}`,
+        "x-csrf-token": csrfToken,
+        "content-type": body.contentType,
+      },
+      payload: body.payload,
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toContain("Backups tab");
+    expect(store.listServers()).toHaveLength(1);
+    expect(await readdir(config.instancesRoot)).toEqual([serverId]);
+    expect(await readdir(config.tempRoot)).toEqual([]);
+    await app.close();
+  });
+});
+
+describe("preparing world downloads", () => {
+  it("returns preparation status immediately and serves the ZIP on a separate request", async () => {
+    let releaseFlush!: () => void;
+    const flushing = new Promise<void>((resolve) => {
+      releaseFlush = resolve;
+    });
+    const console = vi.fn(async (_id, _paths, command: string) => {
+      if (command === "save-all flush") await flushing;
+    });
+    const docker = {
+      status: vi.fn(async () => ({ state: "running", exists: true })),
+      console,
+    } as unknown as ComposeManager;
+    const { app, jobs, serverId, sessionToken, csrfToken } =
+      await fixture(docker);
+    const data = instancePaths(config.instancesRoot, serverId).data;
+    await mkdir(path.join(data, "world"), { recursive: true });
+    await writeFile(path.join(data, "world", "level.dat"), "world");
+    await writeFile(path.join(data, "server.properties"), "motd=server");
+    const url = `/api/servers/${serverId}/world/export`;
+    const headers = {
+      cookie: `ms_session=${sessionToken}`,
+      "x-csrf-token": csrfToken,
+    };
+    try {
+      const queued = await app.inject({ method: "POST", url, headers });
+      expect(queued.statusCode).toBe(202);
+      const pending = await app.inject({ url: `${url}/status`, headers });
+      expect(pending.json()).toEqual({ state: "preparing" });
+      const duplicate = await app.inject({ method: "POST", url, headers });
+      expect(duplicate.statusCode).toBe(409);
+    } finally {
+      releaseFlush();
+      await jobs.drain(5000);
+    }
+
+    const status = await app.inject({ url: `${url}/status`, headers });
+    const prepared = status.json();
+    expect(prepared).toMatchObject({
+      state: "ready",
+      filename: "test-server-world.zip",
+    });
+    expect(jobs.mutations.current(serverId)).toBeNull();
+    expect(console.mock.calls.map((call) => call[2])).toEqual([
+      "save-off",
+      "save-all flush",
+      "save-on",
+    ]);
+
+    const downloadUrl = `${url}/${prepared.id}`;
+    expect((await app.inject({ url: downloadUrl })).statusCode).toBe(401);
+    const download = await app.inject({ url: downloadUrl, headers });
+    expect(download.statusCode).toBe(200);
+    expect(download.headers["content-disposition"]).toContain(
+      "test-server-world.zip",
+    );
+    expect(download.rawPayload.length).toBe(prepared.size);
+    const zip = path.join(config.tempRoot, "download.zip");
+    await writeFile(zip, download.rawPayload);
+    const inspected = await inspectWorldZip(zip);
+    expect(inspected.entries.map((entry) => entry.normalized)).toEqual([
+      "level.dat",
+    ]);
+    await app.close();
+  });
+});
 
 describe("saved player lists", () => {
   it("returns whitelist and bans from disk even while the server is stopped", async () => {
