@@ -45,6 +45,10 @@ interface WorldZipEntry {
 interface InspectedWorldZip {
   root: string;
   entries: WorldZipEntry[];
+  /** True when the ZIP is a whole server backup rather than one world. */
+  serverBackup: boolean;
+  /** Separate Nether/End world folders (Paper) left out of the import. */
+  skippedDimensions: string[];
 }
 
 export interface WorldImportFileOperations {
@@ -171,13 +175,87 @@ function sameEntryMetadata(
   );
 }
 
+function pathWithin(root: string, normalized: string): string {
+  if (!root) return normalized;
+  return normalized.startsWith(`${root}/`)
+    ? normalized.slice(root.length + 1)
+    : "";
+}
+
+/** Finds the main world folder inside a full server backup. */
+function serverBackupWorld(
+  entries: WorldZipEntry[],
+  activeLevelName: string | undefined,
+): { root: string; skippedDimensions: string[] } {
+  const folders = entries
+    .filter(
+      ({ normalized, directory }) =>
+        !directory && /^[^/]+\/level\.dat$/.test(normalized),
+    )
+    .map(({ normalized }) => normalized.split("/")[0]!);
+  const dimensionOf = (folder: string) =>
+    folder.replace(/_(?:nether|the_end)$/, "");
+  const worlds = folders.filter(
+    (folder) =>
+      dimensionOf(folder) === folder || !folders.includes(dimensionOf(folder)),
+  );
+  const root =
+    worlds.length === 1
+      ? worlds[0]
+      : worlds.find((folder) => folder === activeLevelName);
+  if (!worlds.length) {
+    throw httpError("The server backup does not contain a world", 400);
+  }
+  if (!root) {
+    throw httpError(
+      `The server backup contains several worlds (${worlds.join(", ")}). Upload a ZIP of the one you want.`,
+      400,
+    );
+  }
+  return {
+    root,
+    skippedDimensions: folders.filter(
+      (folder) => folder !== root && dimensionOf(folder) === root,
+    ),
+  };
+}
+
+/** Paths are compared without case so extraction is safe on any filesystem. */
+function assertUnambiguousPaths(entries: WorldZipEntry[]) {
+  const seen = new Set<string>();
+  const files = new Set<string>();
+  const parents = new Set<string>();
+  for (const { normalized, directory } of entries) {
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) {
+      throw httpError(
+        `World ZIP contains a duplicate path: ${normalized}`,
+        400,
+      );
+    }
+    seen.add(key);
+    if (!directory) files.add(key);
+    const segments = key.split("/");
+    for (let index = 1; index < segments.length; index += 1) {
+      parents.add(segments.slice(0, index).join("/"));
+    }
+  }
+  for (const file of files) {
+    if (parents.has(file)) {
+      throw httpError(
+        `World ZIP contains a file/directory conflict: ${file}`,
+        400,
+      );
+    }
+  }
+}
+
 export async function inspectWorldZip(
   filename: string,
+  activeLevelName?: string,
 ): Promise<InspectedWorldZip> {
   const zip = await openZip(filename);
   const entries: WorldZipEntry[] = [];
-  const seen = new Set<string>();
-  const files = new Set<string>();
   let fileCount = 0;
   let expandedBytes = 0;
 
@@ -202,43 +280,17 @@ export async function inspectWorldZip(
             throw httpError("Encrypted world ZIPs are not supported", 400);
           }
           const normalized = normalizedZipPath(entry.fileName);
-          const key = normalized.toLowerCase();
-          if (seen.has(key)) {
-            throw httpError(
-              `World ZIP contains a duplicate path: ${normalized}`,
-              400,
-            );
-          }
-          seen.add(key);
           const directory = entryKind(entry) === "directory";
-          const segments = key.split("/");
-          for (let index = 1; index < segments.length; index += 1) {
-            const ancestor = segments.slice(0, index).join("/");
-            if (files.has(ancestor)) {
-              throw httpError(
-                `World ZIP contains a file/directory conflict: ${normalized}`,
-                400,
-              );
-            }
-          }
           if (!directory) {
-            const descendantPrefix = `${key}/`;
-            if ([...seen].some((other) => other.startsWith(descendantPrefix))) {
-              throw httpError(
-                `World ZIP contains a file/directory conflict: ${normalized}`,
-                400,
-              );
-            }
-            files.add(key);
             fileCount += 1;
             expandedBytes += entry.uncompressedSize;
-            if (fileCount > config.MAX_ZIP_FILES) {
+            if (fileCount > config.MAX_WORLD_FILES) {
               throw httpError(
-                `World ZIP contains more than ${config.MAX_ZIP_FILES} files`,
+                `World ZIP contains more than ${config.MAX_WORLD_FILES} files`,
                 400,
               );
             }
-            if (expandedBytes > config.MAX_ZIP_EXPANDED_BYTES) {
+            if (expandedBytes > config.MAX_WORLD_EXPANDED_BYTES) {
               throw httpError(
                 "World ZIP expands beyond the configured limit",
                 400,
@@ -261,6 +313,18 @@ export async function inspectWorldZip(
   } finally {
     zip.close();
   }
+
+  const hasRootFile = (name: string) =>
+    entries.some((item) => !item.directory && item.normalized === name);
+  if (hasRootFile("server.properties") && !hasRootFile("level.dat")) {
+    const found = serverBackupWorld(entries, activeLevelName);
+    const world = entries.filter(
+      (item) => pathWithin(found.root, item.normalized) !== "",
+    );
+    assertUnambiguousPaths(world);
+    return { ...found, entries: world, serverBackup: true };
+  }
+  assertUnambiguousPaths(entries);
 
   const levelData = entries.filter(
     ({ normalized, directory }) =>
@@ -292,7 +356,7 @@ export async function inspectWorldZip(
       400,
     );
   }
-  return { root, entries };
+  return { root, entries, serverBackup: false, skippedDimensions: [] };
 }
 
 async function setMinecraftOwnership(target: string, mode: number) {
@@ -306,7 +370,15 @@ export async function extractInspectedWorld(
   filename: string,
   inspected: InspectedWorldZip,
   destination: string,
+  onProgress?: (percent: number) => void,
 ) {
+  const totalBytes = inspected.entries.reduce(
+    (total, item) =>
+      pathWithin(inspected.root, item.normalized)
+        ? total + item.entry.uncompressedSize
+        : total,
+    0,
+  );
   const byPath = new Map(
     inspected.entries.map((item) => [item.normalized.toLowerCase(), item]),
   );
@@ -332,6 +404,11 @@ export async function extractInspectedWorld(
       zip.on("entry", (entry: Entry) => {
         void (async () => {
           const normalized = normalizedZipPath(entry.fileName);
+          const withinRoot = pathWithin(inspected.root, normalized);
+          if (!withinRoot || benignPath(normalized)) {
+            zip.readEntry();
+            return;
+          }
           const expected = byPath.get(normalized.toLowerCase());
           if (
             !expected ||
@@ -343,15 +420,6 @@ export async function extractInspectedWorld(
               "World ZIP changed while it was being inspected",
               400,
             );
-          }
-          const withinRoot = inspected.root
-            ? normalized.startsWith(`${inspected.root}/`)
-              ? normalized.slice(inspected.root.length + 1)
-              : ""
-            : normalized;
-          if (!withinRoot || benignPath(normalized)) {
-            zip.readEntry();
-            return;
           }
           const target = path.resolve(
             destination,
@@ -372,8 +440,8 @@ export async function extractInspectedWorld(
             fileCount += 1;
             expandedBytes += entry.uncompressedSize;
             if (
-              fileCount > config.MAX_ZIP_FILES ||
-              expandedBytes > config.MAX_ZIP_EXPANDED_BYTES
+              fileCount > config.MAX_WORLD_FILES ||
+              expandedBytes > config.MAX_WORLD_EXPANDED_BYTES
             ) {
               throw httpError(
                 "World ZIP exceeds the configured extraction limit",
@@ -387,6 +455,9 @@ export async function extractInspectedWorld(
               createWriteStream(target, { flags: "wx", mode: fileMode }),
             );
             await setMinecraftOwnership(target, fileMode);
+            if (totalBytes > 0) {
+              onProgress?.(Math.floor((expandedBytes / totalBytes) * 100));
+            }
           }
           zip.readEntry();
         })().catch(fail);
@@ -505,7 +576,13 @@ export async function importWorld(
   serverConfig: ServerConfig,
   docker: ComposeManager,
   acknowledgeLevelName: string,
-  fileOperations: WorldImportFileOperations = defaultWorldImportFileOperations,
+  {
+    fileOperations = defaultWorldImportFileOperations,
+    report,
+  }: {
+    fileOperations?: WorldImportFileOperations;
+    report?: ReportProgress;
+  } = {},
 ): Promise<string> {
   const levelName = await resolveLevelName(paths.data, serverConfig);
   if (acknowledgeLevelName !== levelName) {
@@ -523,7 +600,8 @@ export async function importWorld(
     });
   }
 
-  const inspected = await inspectWorldZip(upload);
+  report?.("Checking the archive");
+  const inspected = await inspectWorldZip(upload, levelName);
   const activeWorld = resolveWithin(paths.data, levelName);
   const staging = path.join(paths.data, `.world-import-${crypto.randomUUID()}`);
   const rollback = path.join(
@@ -537,7 +615,10 @@ export async function importWorld(
   await mkdir(staging, { recursive: false, mode: directoryMode });
 
   try {
-    await extractInspectedWorld(upload, inspected, staging);
+    await extractInspectedWorld(upload, inspected, staging, (percent) =>
+      report?.("Unpacking the world", percent),
+    );
+    report?.("Replacing the world");
     const levelData = await stat(path.join(staging, "level.dat")).catch(
       () => null,
     );
@@ -580,7 +661,17 @@ export async function importWorld(
         cleanupError,
       );
     }
-    return `Imported world ${levelName}. The server remains stopped.`;
+    return [
+      `Imported world ${levelName}. The server remains stopped.`,
+      inspected.serverBackup
+        ? `Only the ${inspected.root} folder was taken from the server backup.`
+        : "",
+      inspected.skippedDimensions.length
+        ? `Not imported: ${inspected.skippedDimensions.join(", ")}. Restore the full backup to include the Nether and End.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
   } catch (error) {
     try {
       if (installed) {

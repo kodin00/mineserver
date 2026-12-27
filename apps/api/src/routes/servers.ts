@@ -100,7 +100,11 @@ export async function serversRoutes(
     try {
       if (request.isMultipart()) {
         for await (const part of request.parts({
-          limits: { files: 1, fields: 1 },
+          limits: {
+            files: 1,
+            fields: 1,
+            fileSize: config.MAX_WORLD_UPLOAD_BYTES,
+          },
         })) {
           if (part.type === "field") {
             if (

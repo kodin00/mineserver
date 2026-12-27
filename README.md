@@ -61,6 +61,8 @@ Edit `.env` before starting the panel. After changing settings, restart with `do
 | `TZ`                   | `Asia/Jakarta`    | Time zone used for scheduled backups.                                      |
 | `COOKIE_SECURE`        | `false`           | Set to `true` when using HTTPS.                                            |
 
+World imports and server backups accept uploads up to 20 GB, 50 GB unpacked, and 200,000 files. Change `MAX_WORLD_UPLOAD_BYTES`, `MAX_WORLD_EXPANDED_BYTES`, or `MAX_WORLD_FILES` in `.env` to adjust this. A reverse proxy in front of the panel may have its own upload limit.
+
 Changing `ADMIN_PASSWORD` after the first login has no effect—the password is stored in the panel database.
 
 ## What you can do in the panel
@@ -74,6 +76,7 @@ Changing `ADMIN_PASSWORD` after the first login has no effect—the password is 
 - Create, download, schedule, restore, and retain ZIP backups
 - Create a stopped server by dropping or browsing for a backup archive on the create-server form
 - See running backups, restores, and other server changes with live progress on every page
+- Import a world ZIP, or just the world from a server backup ZIP, with upload progress
 - Prepare a world ZIP in the World tab and download it when it’s ready
 - Create one-time download links for installed add-ons
 

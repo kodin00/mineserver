@@ -92,7 +92,9 @@ export function requireServer(store: Store, id: string): ServerRow {
   return row;
 }
 
-export function enforceTotalLimit(): () => Transform {
+export function enforceTotalLimit(
+  maxBytes = config.MAX_UPLOAD_BYTES,
+): () => Transform {
   // A single counter per request: the original inline Transform captured
   // `totalBytes` in the handler scope, so the limit spans every file in the
   // same multipart upload, not each file individually.
@@ -101,7 +103,7 @@ export function enforceTotalLimit(): () => Transform {
     new Transform({
       transform(chunk, _encoding, callback) {
         totalBytes += chunk.length;
-        if (totalBytes > config.MAX_UPLOAD_BYTES) {
+        if (totalBytes > maxBytes) {
           callback(
             Object.assign(
               new Error("Upload exceeds the configured size limit"),
