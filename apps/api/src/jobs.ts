@@ -1,13 +1,20 @@
 import { EventEmitter } from "node:events";
-import type { Operation } from "@mineserver/shared";
+import type { Operation, ServerActivity } from "@mineserver/shared";
 import type { Store } from "./db.js";
 
 interface ServerMutation {
   kind: string;
   token: symbol;
+  startedAt: number;
+  step: string | null;
+  percent: number | null;
 }
 
+/** Omit `percent` for steps without measurable progress. */
+export type ReportProgress = (step: string, percent?: number) => void;
+
 export interface ServerMutationLease {
+  report: ReportProgress;
   release(): void;
 }
 
@@ -16,6 +23,16 @@ export class ServerMutationCoordinator {
 
   current(serverId: string): string | null {
     return this.active.get(serverId)?.kind ?? null;
+  }
+
+  list(): Array<Omit<ServerActivity, "serverName">> {
+    return [...this.active].map(([serverId, mutation]) => ({
+      serverId,
+      kind: mutation.kind,
+      step: mutation.step,
+      percent: mutation.percent,
+      elapsedSeconds: Math.floor((Date.now() - mutation.startedAt) / 1000),
+    }));
   }
 
   assertAvailable(serverId: string) {
@@ -31,9 +48,20 @@ export class ServerMutationCoordinator {
   acquire(serverId: string, kind: string): ServerMutationLease {
     this.assertAvailable(serverId);
     const token = Symbol(kind);
-    this.active.set(serverId, { kind, token });
+    const mutation: ServerMutation = {
+      kind,
+      token,
+      startedAt: Date.now(),
+      step: null,
+      percent: null,
+    };
+    this.active.set(serverId, mutation);
     let released = false;
     return {
+      report: (step, percent) => {
+        mutation.step = step;
+        mutation.percent = percent ?? null;
+      },
       release: () => {
         if (released) return;
         released = true;
@@ -95,13 +123,13 @@ export class JobRunner extends EventEmitter {
   runExclusive(
     serverId: string,
     kind: string,
-    task: () => Promise<unknown>,
+    task: (report: ReportProgress) => Promise<unknown>,
   ): Operation {
     const lease = this.mutations.acquire(serverId, kind);
     try {
       return this.createOperation(serverId, kind, async () => {
         try {
-          return await task();
+          return await task(lease.report);
         } finally {
           lease.release();
         }

@@ -102,8 +102,14 @@ export class BackupScheduler {
         // minute must keep the minute claimable by the next 30-second tick
         // instead of silently skipping the backup.
         try {
-          this.jobs.runExclusive(row.id, "scheduled-backup", () =>
-            createBackup(row.id, paths, this.docker, serverConfig.backups),
+          this.jobs.runExclusive(row.id, "scheduled-backup", (report) =>
+            createBackup(
+              row.id,
+              paths,
+              this.docker,
+              serverConfig.backups,
+              report,
+            ),
           );
           this.lastRun.set(row.id, minute);
         } catch (error: any) {

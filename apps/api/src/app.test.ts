@@ -113,6 +113,73 @@ async function serverBackupForm(backup: string, filename: string) {
   };
 }
 
+describe("running activity", () => {
+  it("shows a backup with its progress until it finishes", async () => {
+    let finishSave!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const docker = {
+      console: vi.fn(async (_id: string, _paths: unknown, command: string) => {
+        if (command === "save-all flush") await saving;
+      }),
+    } as unknown as ComposeManager;
+    const { app, store, serverId, sessionToken, csrfToken } =
+      await fixture(docker);
+    const paths = instancePaths(config.instancesRoot, serverId);
+    await mkdir(paths.data, { recursive: true });
+    await writeFile(path.join(paths.data, "level.dat"), "world");
+    const headers = {
+      cookie: `ms_session=${sessionToken}`,
+      "x-csrf-token": csrfToken,
+    };
+    const activity = async () =>
+      (
+        await app.inject({ method: "GET", url: "/api/activity", headers })
+      ).json();
+
+    expect(await activity()).toEqual([]);
+    const started = await app.inject({
+      method: "POST",
+      url: `/api/servers/${serverId}/actions/backup`,
+      headers,
+    });
+    expect(started.statusCode, started.body).toBe(202);
+    await expect.poll(activity).toEqual([
+      {
+        serverId,
+        serverName: "Test server",
+        kind: "backup",
+        step: "Saving the world",
+        percent: null,
+        elapsedSeconds: expect.any(Number),
+      },
+    ]);
+
+    finishSave();
+    await expect.poll(activity).toEqual([]);
+    expect(store.listOperations(serverId)[0]?.status).toBe("succeeded");
+    await app.close();
+  });
+
+  it("is not available to players", async () => {
+    const { app, store } = await fixture();
+    store.createSession(
+      sha256("player-session"),
+      "player-csrf",
+      new Date(Date.now() + 60_000).toISOString(),
+      "player",
+    );
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/activity",
+      headers: { cookie: "ms_session=player-session" },
+    });
+    expect(response.statusCode).toBe(403);
+    await app.close();
+  });
+});
+
 describe("creating a server from a backup", () => {
   it.each(["zip", "tgz", "tar.gz"])(
     "restores a %s backup into a new stopped instance",

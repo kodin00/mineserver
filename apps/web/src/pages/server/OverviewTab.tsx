@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import type { Operation, ServerStats, ServerSummary } from "@mineserver/shared";
+import { activityLabel, useServerActivity } from "../../activity";
 import { api } from "../../api";
 import { Disclosure } from "../../components/FormControls";
 import { ConfirmationDialog, ErrorBanner } from "../../components/Layout";
@@ -23,6 +24,7 @@ export function OverviewTab({
   server: ServerSummary;
   refresh(): Promise<void>;
 }) {
+  const { activity, refreshActivity } = useServerActivity(server.id);
   const [stats, setStats] = useState<ServerStats | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [busy, setBusy] = useState("");
@@ -75,6 +77,7 @@ export function OverviewTab({
       await api(`/api/servers/${server.id}/actions/${name}`, {
         method: "POST",
       });
+      await refreshActivity();
       window.setTimeout(() => void refresh(), 1500);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Operation failed");
@@ -135,7 +138,7 @@ export function OverviewTab({
             <>
               <button
                 className="button ghost"
-                disabled={!!busy}
+                disabled={!!busy || activity !== null}
                 onClick={() => void action("stop")}
               >
                 {busy === "stop" ? (
@@ -148,7 +151,7 @@ export function OverviewTab({
               {(server.state === "running" || server.state === "unhealthy") && (
                 <button
                   className="button ghost"
-                  disabled={!!busy}
+                  disabled={!!busy || activity !== null}
                   onClick={() => setConfirmRestart(true)}
                 >
                   {busy === "restart" ? (
@@ -163,7 +166,7 @@ export function OverviewTab({
           ) : (
             <button
               className="button primary"
-              disabled={!!busy}
+              disabled={!!busy || activity !== null}
               onClick={() => void action("run")}
             >
               {busy === "run" ? (
@@ -176,7 +179,7 @@ export function OverviewTab({
           )}
           <button
             className="button danger-outline"
-            disabled={!!busy}
+            disabled={!!busy || activity !== null}
             onClick={() => setConfirmRebuild(true)}
           >
             {busy === "rebuild" ? (
@@ -188,7 +191,7 @@ export function OverviewTab({
           </button>
           <button
             className="button ghost"
-            disabled={!!busy}
+            disabled={!!busy || activity !== null}
             onClick={() => setConfirmPull(true)}
           >
             <Download size={17} /> Pull images
@@ -266,7 +269,7 @@ export function OverviewTab({
                 )}
               </span>
               <div>
-                <strong>{operation.kind}</strong>
+                <strong>{activityLabel(operation.kind)}</strong>
                 <small>
                   {operation.status === "failed"
                     ? "Failed — error log available"

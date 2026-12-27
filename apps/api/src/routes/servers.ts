@@ -9,6 +9,7 @@ import {
   ServerConfigSchema,
   WhitelistActionSchema,
   addonKind,
+  type ServerActivity,
   type ServerConfig,
 } from "@mineserver/shared";
 import {
@@ -84,6 +85,13 @@ export async function serversRoutes(
         .listServers()
         .map((row) => summary(row, request.session?.role === "player")),
     ),
+  );
+
+  app.get("/api/activity", async (): Promise<ServerActivity[]> =>
+    jobs.mutations.list().flatMap((activity) => {
+      const row = store.getServer(activity.serverId);
+      return row ? [{ ...activity, serverName: rowConfig(row).name }] : [];
+    }),
   );
 
   app.post("/api/servers", async (request, reply) => {
@@ -225,7 +233,7 @@ export async function serversRoutes(
     if (!serverActions.includes(action)) {
       throw httpError(`Unknown action: ${action}`, 400);
     }
-    const operation = jobs.runExclusive(row.id, action, async () => {
+    const operation = jobs.runExclusive(row.id, action, async (report) => {
       if (
         ["run", "start", "rebuild", "apply", "restart", "pull"].includes(action)
       ) {
@@ -253,7 +261,13 @@ export async function serversRoutes(
         store.markApplied(row.id);
         await rm(paths.backupMigrationMarker, { force: true });
       } else if (action === "backup") {
-        await createBackup(row.id, paths, docker, rowConfig(row).backups);
+        await createBackup(
+          row.id,
+          paths,
+          docker,
+          rowConfig(row).backups,
+          report,
+        );
       }
     });
     return reply.code(202).send(operation);

@@ -246,6 +246,7 @@ export async function demoFetch(
       ? result({ authenticated: true, csrfToken: "demo", role })
       : error("Sign in to the demo", 401);
   if (!loggedIn) return error("Sign in to the demo", 401);
+  if (url.pathname === "/api/activity" && method === "GET") return result([]);
   if (url.pathname === "/api/servers" && method === "GET")
     return result(servers);
   // In particular POST /api/servers is rejected: this demo cannot create servers.

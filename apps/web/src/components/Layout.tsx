@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 import { LogOut, Settings } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth";
+import { ActivityBar } from "./ActivityBar";
 
 export function Layout({
   children,
@@ -71,6 +72,7 @@ export function Layout({
           Demo mode · Sample data only; no real servers are controlled.
         </div>
       )}
+      <ActivityBar />
       <main className="page">
         <div className="page-heading">
           <div>

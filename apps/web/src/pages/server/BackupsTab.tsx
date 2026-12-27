@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { BackupFile, ServerSummary } from "@mineserver/shared";
+import { useServerActivity } from "../../activity";
 import { api, formatBytes, isDemo } from "../../api";
 import { ConfirmationDialog, ErrorBanner } from "../../components/Layout";
 
@@ -18,6 +19,9 @@ export function BackupsTab({
   server: ServerSummary;
   refreshServer(): Promise<void>;
 }) {
+  const { activity, refreshActivity } = useServerActivity(server.id);
+  const backingUp =
+    activity?.kind === "backup" || activity?.kind === "scheduled-backup";
   const [files, setFiles] = useState<BackupFile[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -43,13 +47,18 @@ export function BackupsTab({
     const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
   }, [load]);
+  // Pick up the new file or server state as soon as a change finishes.
+  const active = activity !== null;
+  useEffect(() => {
+    if (!active) void load();
+  }, [active, load]);
 
   async function backup() {
     setBusy("backup");
     setError("");
     try {
       await api(`/api/servers/${server.id}/actions/backup`, { method: "POST" });
-      window.setTimeout(() => void load(), 2500);
+      await refreshActivity();
     } catch (error) {
       setError(
         error instanceof Error ? error.message : "Unable to start backup",
@@ -77,6 +86,7 @@ export function BackupsTab({
           method: "POST",
         },
       );
+      await refreshActivity();
       window.setTimeout(() => void refreshServer(), 2500);
     } catch (error) {
       setError(
@@ -141,15 +151,15 @@ export function BackupsTab({
         </div>
         <button
           className="button primary"
-          disabled={!!busy || server.state !== "running"}
+          disabled={!!busy || active || server.state !== "running"}
           onClick={() => void backup()}
         >
-          {busy === "backup" ? (
+          {busy === "backup" || backingUp ? (
             <LoaderCircle className="spin" size={17} />
           ) : (
             <ShieldCheck size={17} />
           )}
-          Back up now
+          {backingUp ? "Backing up…" : "Back up now"}
         </button>
       </div>
       <div className="panel file-panel">
@@ -190,7 +200,7 @@ export function BackupsTab({
                 <button
                   className="icon-button"
                   title="Restore"
-                  disabled={!!busy || server.state !== "stopped"}
+                  disabled={!!busy || active || server.state !== "stopped"}
                   onClick={() => requestRestore(file)}
                 >
                   {busy === file.name ? (
@@ -202,6 +212,7 @@ export function BackupsTab({
                 <button
                   className="icon-button danger-icon"
                   title="Delete"
+                  disabled={active}
                   onClick={() => setPending({ kind: "delete", file })}
                 >
                   <Trash2 size={17} />
