@@ -372,6 +372,18 @@ export interface Operation {
   updatedAt: string;
 }
 
+/** A change that is running on a server right now. */
+export interface ServerActivity {
+  serverId: string;
+  serverName: string;
+  kind: string;
+  /** What the change is currently doing, when it reports that. */
+  step: string | null;
+  /** 0-100, or null when the current step has no measurable progress. */
+  percent: number | null;
+  elapsedSeconds: number;
+}
+
 export const reservedEnvironmentKeys = new Set([
   "EULA",
   "TYPE",

@@ -10,6 +10,7 @@ import type { BackupFile, BackupSettings } from "@mineserver/shared";
 import { config } from "./config.js";
 import type { InstancePaths } from "./compose.js";
 import type { ComposeManager } from "./docker.js";
+import type { ReportProgress } from "./jobs.js";
 import {
   httpError,
   pathExists,
@@ -213,9 +214,27 @@ export async function extractBackupUpload(
   }
 }
 
+async function directoryBytes(directory: string): Promise<number> {
+  let total = 0;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const target = path.join(directory, entry.name);
+    // Files can disappear while a running server is being archived.
+    if (entry.isDirectory()) {
+      total += await directoryBytes(target).catch(() => 0);
+    } else if (entry.isFile()) {
+      total += await stat(target).then(
+        (info) => info.size,
+        () => 0,
+      );
+    }
+  }
+  return total;
+}
+
 export async function createZipFromDirectory(
   source: string,
   destination: string,
+  onProgress?: (percent: number) => void,
 ) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${crypto.randomUUID()}.partial`;
@@ -229,6 +248,18 @@ export async function createZipFromDirectory(
       if (error.code !== "ENOENT") reject(error);
     });
   });
+  if (onProgress) {
+    // Measured up front: archiver's own total keeps growing as it walks.
+    const totalBytes = await directoryBytes(source).catch(() => 0);
+    onProgress(0);
+    archive.on("progress", ({ fs }) => {
+      if (totalBytes > 0) {
+        onProgress(
+          Math.min(99, Math.floor((fs.processedBytes / totalBytes) * 100)),
+        );
+      }
+    });
+  }
   archive.pipe(output);
   archive.directory(source, false, (entry) =>
     entry.type === "symlink" ? false : entry,
@@ -283,12 +314,14 @@ export async function createBackup(
   paths: InstancePaths,
   docker: ComposeManager,
   settings: BackupSettings,
+  report?: ReportProgress,
 ): Promise<string> {
   if (activeBackups.has(id))
     throw httpError("A backup is already running", 400);
   activeBackups.add(id);
   try {
     await mkdir(paths.backups, { recursive: true });
+    report?.("Saving the world");
     await docker.console(id, paths, "save-off");
     try {
       await docker.console(id, paths, "save-all flush");
@@ -296,6 +329,7 @@ export async function createBackup(
       await createZipFromDirectory(
         paths.data,
         path.join(paths.backups, filename),
+        (percent) => report?.("Compressing files", percent),
       );
       await pruneBackups(paths.backups, settings);
       return filename;
@@ -320,6 +354,7 @@ export async function restoreBackup(
   filename: string,
   paths: InstancePaths,
   docker: ComposeManager,
+  report?: ReportProgress,
 ) {
   const safe = safeFilename(filename);
   if (!isBackupFilename(safe)) throw httpError("Invalid backup file", 400);
@@ -336,7 +371,10 @@ export async function restoreBackup(
   await mkdir(staging, { recursive: false });
 
   try {
-    await createZipFromDirectory(paths.data, safety);
+    await createZipFromDirectory(paths.data, safety, (percent) =>
+      report?.("Creating a safety snapshot", percent),
+    );
+    report?.("Extracting the backup");
     if (safe.toLowerCase().endsWith(".zip")) {
       await extractZip(backup, staging);
     } else {
@@ -368,6 +406,7 @@ export async function restoreBackup(
       throw swapError;
     }
     try {
+      report?.("Starting the server");
       await docker.up(id, paths);
       const deadline = Date.now() + 180_000;
       let healthy = false;

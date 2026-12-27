@@ -17,6 +17,7 @@ import { createZipFromDirectory } from "./backups.js";
 import type { InstancePaths } from "./compose.js";
 import { config } from "./config.js";
 import { resolveLevelName } from "./datapacks.js";
+import type { ReportProgress } from "./jobs.js";
 import type { ComposeManager } from "./docker.js";
 import { httpError, pathExists, resolveWithin } from "./utils.js";
 
@@ -463,6 +464,7 @@ export async function createWorldExport(
   serverConfig: ServerConfig,
   docker: ComposeManager,
   destination: string,
+  report?: ReportProgress,
 ): Promise<{ levelName: string; filename: string }> {
   const levelName = await resolveLevelName(paths.data, serverConfig);
   const world = resolveWithin(paths.data, levelName);
@@ -485,7 +487,9 @@ export async function createWorldExport(
         { statusCode: 409 },
       );
     }
-    await createZipFromDirectory(world, destination);
+    await createZipFromDirectory(world, destination, (percent) =>
+      report?.("Compressing the world", percent),
+    );
     return { levelName, filename: `${levelName}.zip` };
   } finally {
     if (savingDisabled) {

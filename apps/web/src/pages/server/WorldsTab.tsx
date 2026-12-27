@@ -18,6 +18,7 @@ import type {
   WorldExportStatus,
   WorldInfo,
 } from "@mineserver/shared";
+import { useServerActivity } from "../../activity";
 import { api, formatBytes, isDemo } from "../../api";
 import { ConfirmationDialog, ErrorBanner } from "../../components/Layout";
 
@@ -37,6 +38,7 @@ export function WorldsTab({
   const [prepared, setPrepared] = useState<WorldExportStatus | null>(null);
   const [exportError, setExportError] = useState("");
   const exportPath = `/api/servers/${server.id}/world/export`;
+  const { activity } = useServerActivity(server.id);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -188,7 +190,7 @@ export function WorldsTab({
   }
 
   const exporting = exportSubmitting || prepared?.state === "preparing";
-  const busy = exporting || operation !== null;
+  const busy = exporting || operation !== null || activity !== null;
   const stopped = server.state === "stopped" && world?.canImport === true;
 
   return (

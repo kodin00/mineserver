@@ -113,7 +113,7 @@ export async function worldsRoutes(
         }
       };
 
-      jobs.runExclusive(row.id, "world-export", async () => {
+      jobs.runExclusive(row.id, "world-export", async (report) => {
         worldExports.set(row.id, initial);
         try {
           if (previous?.state === "ready") {
@@ -125,6 +125,7 @@ export async function worldsRoutes(
             rowConfig(row),
             docker,
             destination,
+            report,
           );
           const { size } = await stat(destination);
           const ready: WorldExportStatus = {
@@ -255,7 +256,8 @@ export async function worldsRoutes(
         const operation = jobs.runExclusive(
           row.id,
           "world-import",
-          async () => {
+          async (report) => {
+            report("Checking and replacing the world");
             try {
               return await importWorld(
                 row.id,

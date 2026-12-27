@@ -23,7 +23,11 @@ describe("ZIP backups", () => {
     await writeFile(path.join(data, "world", "level.dat"), "world data");
 
     const zip = path.join(backups, "server-2026-07-01.zip");
-    await createZipFromDirectory(data, zip);
+    const progress: number[] = [];
+    await createZipFromDirectory(data, zip, (percent) =>
+      progress.push(percent),
+    );
+    expect([progress[0], progress.at(-1)]).toEqual([0, 99]);
     await writeFile(path.join(backups, "legacy.tgz"), "legacy");
 
     expect((await readFile(zip)).subarray(0, 2).toString()).toBe("PK");

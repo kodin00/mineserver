@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { LoaderCircle } from "lucide-react";
+import { ActivityProvider } from "./activity";
 import { useAuth } from "./auth";
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -46,7 +47,14 @@ export function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/*" element={<ProtectedRoutes />} />
+      <Route
+        path="/*"
+        element={
+          <ActivityProvider>
+            <ProtectedRoutes />
+          </ActivityProvider>
+        }
+      />
     </Routes>
   );
 }

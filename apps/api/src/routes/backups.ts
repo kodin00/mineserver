@@ -60,8 +60,8 @@ export async function backupsRoutes(
       const row = requireServer(store, request.params.id);
       const filename = request.params.filename;
       const paths = instancePaths(config.instancesRoot, row.id);
-      const operation = jobs.runExclusive(row.id, "restore", () =>
-        restoreBackup(row.id, filename, paths, docker),
+      const operation = jobs.runExclusive(row.id, "restore", (report) =>
+        restoreBackup(row.id, filename, paths, docker, report),
       );
       return reply.code(202).send(operation);
     },

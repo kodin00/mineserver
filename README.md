@@ -73,6 +73,7 @@ Changing `ADMIN_PASSWORD` after the first login has no effect—the password is 
 - Browse and safely edit server configuration files
 - Create, download, schedule, restore, and retain ZIP backups
 - Create a stopped server by dropping or browsing for a backup archive on the create-server form
+- See running backups, restores, and other server changes with live progress on every page
 - Prepare a world ZIP in the World tab and download it when it’s ready
 - Create one-time download links for installed add-ons
 
