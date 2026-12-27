@@ -96,11 +96,11 @@ function backupExtractor(destination: string) {
 
     fileCount += 1;
     expandedBytes += size;
-    if (fileCount > config.MAX_ZIP_FILES) {
-      throw httpError("Backup contains too many files (MAX_ZIP_FILES)", 400);
+    if (fileCount > config.MAX_WORLD_FILES) {
+      throw httpError("Backup contains too many files (MAX_WORLD_FILES)", 400);
     }
-    if (expandedBytes > config.MAX_ZIP_EXPANDED_BYTES) {
-      throw httpError("Backup expands beyond MAX_ZIP_EXPANDED_BYTES", 400);
+    if (expandedBytes > config.MAX_WORLD_EXPANDED_BYTES) {
+      throw httpError("Backup expands beyond MAX_WORLD_EXPANDED_BYTES", 400);
     }
 
     await mkdir(path.dirname(target), { recursive: true });

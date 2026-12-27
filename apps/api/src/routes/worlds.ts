@@ -218,9 +218,11 @@ export async function worldsRoutes(
 
       let upload: { path: string } | null = null;
       let fields: Record<string, string> = {};
-      const limit = enforceTotalLimit();
+      const limit = enforceTotalLimit(config.MAX_WORLD_UPLOAD_BYTES);
       try {
-        for await (const part of request.parts()) {
+        for await (const part of request.parts({
+          limits: { fileSize: config.MAX_WORLD_UPLOAD_BYTES },
+        })) {
           if (part.type === "file") {
             if (upload) throw httpError("Choose exactly one world ZIP", 400);
             if (!part.filename.toLowerCase().endsWith(".zip")) {
@@ -257,7 +259,6 @@ export async function worldsRoutes(
           row.id,
           "world-import",
           async (report) => {
-            report("Checking and replacing the world");
             try {
               return await importWorld(
                 row.id,
@@ -266,6 +267,7 @@ export async function worldsRoutes(
                 rowConfig(row),
                 docker,
                 body.acknowledgeLevelName,
+                { report },
               );
             } finally {
               await rm(uploadPath, { force: true });

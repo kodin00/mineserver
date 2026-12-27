@@ -634,6 +634,41 @@ describe("world routes", () => {
   });
 });
 
+describe("world and backup upload limits", () => {
+  it("uses the world limit instead of the add-on limit", async () => {
+    const original = config.MAX_WORLD_UPLOAD_BYTES;
+    config.MAX_UPLOAD_BYTES = 5;
+    const docker = {
+      status: async () => ({ state: "stopped" as const, exists: true }),
+    } as unknown as ComposeManager;
+    const { app, store, jobs, serverId, sessionToken, csrfToken } =
+      await fixture(docker);
+    const body = multipart([{ name: "world.zip", contents: "0123456789" }]);
+    const send = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/servers/${serverId}/world/import`,
+        headers: {
+          cookie: `ms_session=${sessionToken}`,
+          "x-csrf-token": csrfToken,
+          "content-type": body.contentType,
+        },
+        payload: body.payload,
+      });
+    try {
+      // Past the size check; this body has no level-name confirmation.
+      expect((await send()).statusCode).toBe(400);
+      config.MAX_WORLD_UPLOAD_BYTES = 5;
+      expect((await send()).statusCode).toBe(413);
+      expect(jobs.mutations.list()).toEqual([]);
+    } finally {
+      config.MAX_WORLD_UPLOAD_BYTES = original;
+      await app.close();
+      store.db.close();
+    }
+  });
+});
+
 describe("player routes", () => {
   it("returns structured players and runs validated player actions", async () => {
     const commands: string[] = [];

@@ -59,6 +59,58 @@ export async function api<T>(
   return response.json() as Promise<T>;
 }
 
+/**
+ * Sends a form with upload progress, which fetch cannot report. `onProgress`
+ * receives 0-100; the request then stays open while the server processes it.
+ */
+export async function upload<T>(
+  path: string,
+  form: FormData,
+  onProgress: (percent: number) => void,
+): Promise<T> {
+  if (isDemo()) return api<T>(path, { method: "POST", body: form });
+  return new Promise<T>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", path);
+    const token = csrfToken();
+    if (token) request.setRequestHeader("x-csrf-token", token);
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable)
+        onProgress(Math.floor((event.loaded / event.total) * 100));
+    };
+    request.onerror = () =>
+      reject(
+        new ApiError(
+          "The upload was interrupted. Check the connection and try again.",
+          0,
+        ),
+      );
+    request.onload = () => {
+      let body: { error?: string } | undefined;
+      try {
+        body = JSON.parse(request.responseText);
+      } catch {
+        // A proxy in front of the panel can answer with an HTML error page.
+      }
+      if (request.status >= 200 && request.status < 300 && body) {
+        resolve(body as T);
+        return;
+      }
+      if (request.status === 401) onUnauthorized?.();
+      reject(
+        new ApiError(
+          body?.error ??
+            (request.status === 413
+              ? "The file is larger than the panel or its proxy allows."
+              : `Upload failed (${request.status})`),
+          request.status,
+        ),
+      );
+    };
+    request.send(form);
+  });
+}
+
 export const isDemo = () => import.meta.env.VITE_DEMO === "true";
 
 export function jsonBody(value: unknown): Pick<RequestInit, "body"> {

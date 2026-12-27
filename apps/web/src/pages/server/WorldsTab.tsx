@@ -19,7 +19,7 @@ import type {
   WorldInfo,
 } from "@mineserver/shared";
 import { useServerActivity } from "../../activity";
-import { api, formatBytes, isDemo } from "../../api";
+import { api, formatBytes, isDemo, upload } from "../../api";
 import { ConfirmationDialog, ErrorBanner } from "../../components/Layout";
 
 export function WorldsTab({
@@ -40,6 +40,7 @@ export function WorldsTab({
   const exportPath = `/api/servers/${server.id}/world/export`;
   const { activity } = useServerActivity(server.id);
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -175,22 +176,28 @@ export function WorldsTab({
     body.append("world", file);
     body.append("acknowledgeLevelName", world.levelName);
     body.append("overwrite", "true");
+    setUploadPercent(0);
     try {
       setOperation(
-        await api<Operation>(`/api/servers/${server.id}/world/import`, {
-          method: "POST",
+        await upload<Operation>(
+          `/api/servers/${server.id}/world/import`,
           body,
-        }),
+          setUploadPercent,
+        ),
       );
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : "Unable to import world",
       );
+    } finally {
+      setUploadPercent(null);
     }
   }
 
   const exporting = exportSubmitting || prepared?.state === "preparing";
-  const busy = exporting || operation !== null || activity !== null;
+  const uploading = uploadPercent !== null;
+  const busy =
+    exporting || uploading || operation !== null || activity !== null;
   const stopped = server.state === "stopped" && world?.canImport === true;
 
   return (
@@ -276,8 +283,8 @@ export function WorldsTab({
         <div>
           <h2>Replace active world</h2>
           <p>
-            Import a standalone world ZIP containing <code>level.dat</code> at
-            the archive root or inside one wrapper folder. This replaces only{" "}
+            Import a world ZIP, or a server backup ZIP from the Backups tab to
+            use just its world. This replaces only{" "}
             <code>{world?.levelName ?? "the active world"}</code>, not other
             server data.
           </p>
@@ -309,13 +316,25 @@ export function WorldsTab({
           onDrop={drop}
         >
           <Upload size={25} />
-          <strong>{file ? file.name : "Choose or drop a world ZIP"}</strong>
+          <strong>
+            {file ? file.name : "Choose or drop a world or backup ZIP"}
+          </strong>
           <span>
             {file
               ? formatBytes(file.size)
               : "The archive is checked before any world is replaced."}
           </span>
         </button>
+        {uploading && (
+          <div className="upload-progress">
+            <progress
+              max={100}
+              value={uploadPercent}
+              aria-label="Upload progress"
+            />
+            <small>Keep this page open until the upload finishes.</small>
+          </div>
+        )}
         <div className="world-import-actions">
           {file && (
             <button
@@ -331,12 +350,16 @@ export function WorldsTab({
             disabled={!file || !stopped || busy}
             onClick={() => setConfirming(true)}
           >
-            {operation ? (
+            {uploading || operation ? (
               <LoaderCircle className="spin" size={17} />
             ) : (
               <ArchiveRestore size={17} />
             )}
-            {operation ? "Importing…" : "Replace active world"}
+            {uploading
+              ? `Uploading… ${uploadPercent}%`
+              : operation
+                ? "Importing…"
+                : "Replace active world"}
           </button>
         </div>
       </section>

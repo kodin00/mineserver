@@ -26,12 +26,12 @@ import {
 } from "./worlds.js";
 
 const roots: string[] = [];
-const originalMaxFiles = config.MAX_ZIP_FILES;
-const originalMaxExpanded = config.MAX_ZIP_EXPANDED_BYTES;
+const originalMaxFiles = config.MAX_WORLD_FILES;
+const originalMaxExpanded = config.MAX_WORLD_EXPANDED_BYTES;
 
 afterEach(async () => {
-  config.MAX_ZIP_FILES = originalMaxFiles;
-  config.MAX_ZIP_EXPANDED_BYTES = originalMaxExpanded;
+  config.MAX_WORLD_FILES = originalMaxFiles;
+  config.MAX_WORLD_EXPANDED_BYTES = originalMaxExpanded;
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -281,10 +281,10 @@ describe("world ZIP inspection", () => {
       { name: "level.dat", body: "level" },
       { name: "region/a", body: "12345" },
     ]);
-    config.MAX_ZIP_FILES = 1;
+    config.MAX_WORLD_FILES = 1;
     await expect(inspectWorldZip(large)).rejects.toThrow(/more than 1 files/i);
-    config.MAX_ZIP_FILES = originalMaxFiles;
-    config.MAX_ZIP_EXPANDED_BYTES = 5;
+    config.MAX_WORLD_FILES = originalMaxFiles;
+    config.MAX_WORLD_EXPANDED_BYTES = 5;
     await expect(inspectWorldZip(large)).rejects.toThrow(/configured limit/i);
   });
 
@@ -308,6 +308,42 @@ describe("world ZIP inspection", () => {
     await expect(
       extractInspectedWorld(archive, inspected, destination),
     ).rejects.toThrow(/changed while it was being inspected/i);
+  });
+
+  it("finds the world inside a full server backup", async () => {
+    const { root } = await workspace();
+    const backup = path.join(root, "backup.zip");
+    await makeZip(backup, [
+      { name: "server.properties", body: "level-name=world" },
+      { name: "config/Mod.json", body: "one" },
+      { name: "config/mod.json", body: "two" },
+      { name: "plugins/arena/template/level.dat", body: "template" },
+      { name: "world/level.dat", body: "level" },
+      { name: "world_nether/level.dat", body: "nether" },
+      { name: "world_the_end/level.dat", body: "end" },
+    ]);
+    const inspected = await inspectWorldZip(backup, "other");
+    expect(inspected).toMatchObject({
+      root: "world",
+      serverBackup: true,
+      skippedDimensions: ["world_nether", "world_the_end"],
+    });
+    expect(inspected.entries.map((entry) => entry.normalized)).toEqual([
+      "world/level.dat",
+    ]);
+
+    const several = path.join(root, "several.zip");
+    await makeZip(several, [
+      { name: "server.properties", body: "" },
+      { name: "lobby/level.dat", body: "lobby" },
+      { name: "survival/level.dat", body: "survival" },
+    ]);
+    await expect(inspectWorldZip(several, "survival")).resolves.toMatchObject({
+      root: "survival",
+    });
+    await expect(inspectWorldZip(several, "world")).rejects.toThrow(
+      /several worlds \(lobby, survival\)/,
+    );
   });
 
   it("rejects malformed archives", async () => {
@@ -372,12 +408,14 @@ describe("world import", () => {
         stoppedDocker,
         "world",
         {
-          rename: async (source, destination) => {
-            renameCalls += 1;
-            if (renameCalls >= 2) throw new Error("injected rename failure");
-            await rename(source, destination);
+          fileOperations: {
+            rename: async (source, destination) => {
+              renameCalls += 1;
+              if (renameCalls >= 2) throw new Error("injected rename failure");
+              await rename(source, destination);
+            },
+            remove: (target, options) => rm(target, options),
           },
-          remove: (target, options) => rm(target, options),
         },
       ),
     ).rejects.toThrow(/previous world is preserved at/i);
@@ -426,6 +464,36 @@ describe("world import", () => {
     expect(
       await readFile(path.join(paths.data, "world", "level.dat"), "utf8"),
     ).toBe("old");
+  });
+
+  it("imports only the world from a full server backup", async () => {
+    const { root, paths } = await workspace();
+    await writeFile(path.join(paths.data, "server.properties"), "motd=keep\n");
+    const archive = path.join(root, "backup.zip");
+    await makeZip(archive, [
+      { name: "server.properties", body: "motd=backup" },
+      { name: "world/level.dat", body: "new" },
+      { name: "world_nether/level.dat", body: "nether" },
+    ]);
+    const progress: Array<[string, number | undefined]> = [];
+    const message = await importWorld(
+      "test-server",
+      archive,
+      paths,
+      serverConfig,
+      stoppedDocker,
+      "world",
+      { report: (step, percent) => progress.push([step, percent]) },
+    );
+    expect(message).toContain("Not imported: world_nether");
+    expect(progress).toContainEqual(["Unpacking the world", 100]);
+    expect((await readdir(paths.data)).sort()).toEqual([
+      "server.properties",
+      "world",
+    ]);
+    expect(
+      await readFile(path.join(paths.data, "server.properties"), "utf8"),
+    ).toBe("motd=keep\n");
   });
 
   it("rejects a level-name race and a running server before swapping", async () => {
@@ -552,12 +620,14 @@ describe("world import rollback cleanup", () => {
         stoppedDocker,
         "world",
         {
-          rename,
-          remove: async (target, options) => {
-            if (path.basename(target).startsWith(".world-rollback-")) {
-              throw new Error("injected rollback cleanup failure");
-            }
-            await rm(target, options);
+          fileOperations: {
+            rename,
+            remove: async (target, options) => {
+              if (path.basename(target).startsWith(".world-rollback-")) {
+                throw new Error("injected rollback cleanup failure");
+              }
+              await rm(target, options);
+            },
           },
         },
       ),

@@ -36,6 +36,19 @@ const EnvSchema = z.object({
     .positive()
     .default(4 * 1024 * 1024 * 1024),
   MAX_ZIP_FILES: z.coerce.number().int().positive().default(500),
+  // Worlds and server backups are far larger than add-on archives, so they
+  // have their own limits.
+  MAX_WORLD_UPLOAD_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(20 * 1024 * 1024 * 1024),
+  MAX_WORLD_EXPANDED_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(50 * 1024 * 1024 * 1024),
+  MAX_WORLD_FILES: z.coerce.number().int().positive().default(200_000),
   MAX_EDIT_FILE_BYTES: z.coerce
     .number()
     .int()

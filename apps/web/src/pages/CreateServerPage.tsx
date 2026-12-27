@@ -2,13 +2,14 @@ import { useRef, useState } from "react";
 import { Archive, ArrowLeft } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import type { ServerConfig, ServerSummary } from "@mineserver/shared";
-import { api, formatBytes, jsonBody } from "../api";
+import { api, formatBytes, jsonBody, upload } from "../api";
 import { Layout } from "../components/Layout";
 import { ServerForm, defaultServerConfig } from "../components/ServerForm";
 
 export function CreateServerPage() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
+  const [uploadPercent, setUploadPercent] = useState(0);
   const [backup, setBackup] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [fileError, setFileError] = useState("");
@@ -30,17 +31,23 @@ export function CreateServerPage() {
 
   async function create(value: ServerConfig, acceptEula: boolean) {
     const settings = { ...value, acceptEula };
-    let request = jsonBody(settings);
+    let server: ServerSummary;
     if (backup) {
       const form = new FormData();
       form.set("config", JSON.stringify(settings));
       form.set("backup", backup);
-      request = { body: form };
+      setUploadPercent(0);
+      server = await upload<ServerSummary>(
+        "/api/servers",
+        form,
+        setUploadPercent,
+      );
+    } else {
+      server = await api<ServerSummary>("/api/servers", {
+        method: "POST",
+        ...jsonBody(settings),
+      });
     }
-    const server = await api<ServerSummary>("/api/servers", {
-      method: "POST",
-      ...request,
-    });
     navigate(`/servers/${server.id}`);
   }
   return (
@@ -57,7 +64,11 @@ export function CreateServerPage() {
         initial={defaultServerConfig}
         submitLabel={backup ? "Create from backup" : "Create server"}
         savingLabel={
-          backup ? "Uploading and restoring backup…" : "Creating server…"
+          !backup
+            ? "Creating server…"
+            : uploadPercent < 100
+              ? `Uploading backup… ${uploadPercent}%`
+              : "Unpacking backup…"
         }
         beforeFields={(saving) => (
           <section className="form-section">
@@ -116,6 +127,18 @@ export function CreateServerPage() {
                 <small className="field-error" role="alert">
                   {fileError}
                 </small>
+              )}
+              {backup && saving && (
+                <div className="upload-progress">
+                  <progress
+                    max={100}
+                    value={uploadPercent}
+                    aria-label="Upload progress"
+                  />
+                  <small>
+                    Keep this page open until the server is created.
+                  </small>
+                </div>
               )}
               {backup && (
                 <div className="backup-picker-details">
