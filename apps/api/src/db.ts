@@ -118,6 +118,11 @@ export class Store {
         modrinth_token_updated_at TEXT,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS backup_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        directory TEXT NOT NULL DEFAULT '',
+        previous_json TEXT NOT NULL DEFAULT '[]'
+      );
       CREATE INDEX IF NOT EXISTS idx_addon_share_tokens_expires
         ON addon_share_tokens(expires_at);
     `);
@@ -446,6 +451,46 @@ export class Store {
       modrinth_token: null,
       modrinth_token_updated_at: null,
     };
+  }
+
+  /** `previous` keeps folders used before, so their backups stay listed. */
+  getBackupSettings(): { directory: string; previous: string[] } {
+    const row = this.db
+      .prepare("SELECT directory,previous_json FROM backup_settings WHERE id=1")
+      .get() as { directory: string; previous_json: string } | undefined;
+    return {
+      directory: row?.directory ?? "",
+      previous: row ? (JSON.parse(row.previous_json) as string[]) : [],
+    };
+  }
+
+  private saveBackupSettings(directory: string, previous: string[]) {
+    this.db
+      .prepare(
+        `INSERT INTO backup_settings(id,directory,previous_json) VALUES(1,?,?)
+         ON CONFLICT(id) DO UPDATE SET
+           directory=excluded.directory, previous_json=excluded.previous_json`,
+      )
+      .run(directory, JSON.stringify(previous));
+  }
+
+  setBackupDirectory(directory: string) {
+    const current = this.getBackupSettings();
+    this.saveBackupSettings(directory, current.previous);
+    if (current.directory !== directory)
+      this.rememberBackupDirectory(current.directory);
+  }
+
+  rememberBackupDirectory(directory: string) {
+    if (!directory) return;
+    const { directory: current, previous } = this.getBackupSettings();
+    this.saveBackupSettings(
+      current,
+      [directory, ...previous.filter((item) => item !== directory)].slice(
+        0,
+        20,
+      ),
+    );
   }
 
   updatePanelSettings(update: {

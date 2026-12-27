@@ -5,6 +5,7 @@ import {
   difficulties,
   gameModes,
   serverTypes,
+  type BackupFolderSettings,
   type ServerConfig,
 } from "@mineserver/shared";
 import { api } from "../api";
@@ -94,20 +95,20 @@ function useReleaseVersions() {
   return versions;
 }
 
-function useBackupRoot() {
-  const [root, setRoot] = useState<string | null>(null);
+function useBackupSettings() {
+  const [settings, setSettings] = useState<BackupFolderSettings | null>(null);
   useEffect(() => {
     let active = true;
-    api<{ root: string | null }>("/api/settings/backups")
-      .then((settings) => {
-        if (active) setRoot(settings.root);
+    api<BackupFolderSettings>("/api/settings/backups")
+      .then((next) => {
+        if (active) setSettings(next);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
   }, []);
-  return root;
+  return settings;
 }
 
 function numberTexts(config: ServerConfig): Record<NumberKey, string> {
@@ -186,7 +187,7 @@ export function ServerForm({
   const [error, setError] = useState("");
   const [eulaError, setEulaError] = useState(false);
   const releaseVersions = useReleaseVersions();
-  const backupRoot = useBackupRoot();
+  const backupSettings = useBackupSettings();
   // Set once the user picks "Custom version" or types in the custom field, so
   // the text input stays open even when the typed value matches a release.
   const [customVersionPinned, setCustomVersionPinned] = useState(false);
@@ -569,19 +570,22 @@ export function ServerForm({
             Backup folder
             <input
               value={value.backups.directory}
-              disabled={!backupRoot && !value.backups.directory}
+              disabled={!backupSettings?.available && !value.backups.directory}
               onChange={(event) =>
                 set("backups", {
                   ...value.backups,
                   directory: event.target.value,
                 })
               }
-              placeholder={backupRoot ?? "Panel data folder"}
+              placeholder={
+                backupSettings?.directory ||
+                backupSettings?.fallback ||
+                "With the server's files"
+              }
             />
             <small>
-              {backupRoot
-                ? `For scheduled and manual backups. Use a folder inside ${backupRoot}, or leave empty to use it directly. Each server gets its own subfolder.`
-                : "To save backups somewhere else, set MINESERVER_BACKUP_ROOT in the panel's .env file and recreate the panel."}
+              Only for this server, such as /mnt/backups. Leave empty to use the
+              folder from the panel's Settings.
             </small>
           </label>
         </div>

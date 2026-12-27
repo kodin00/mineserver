@@ -48,4 +48,10 @@ fi
 
 # Health alone does not exercise access to the mounted Docker socket.
 docker compose -p "$project" exec -T api docker info >/dev/null
+
+# A backup folder chosen in the panel is reached through the host mount.
+docker compose -p "$project" exec -T api node -e \
+  'require("node:fs").writeFileSync(process.env.HOST_ROOT + process.argv[1], "ok")' \
+  "$data_root/host-mount-check"
+sudo grep -qx ok "$data_root/host-mount-check"
 printf '%s\n' 'API is healthy and can access the Docker daemon.'

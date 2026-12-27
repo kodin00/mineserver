@@ -307,7 +307,8 @@ async function findBackups(
   for (const directory of directories) {
     const entries = await readdir(directory, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
+        // An unavailable older folder must not hide the other backups.
+        if (error.code === "ENOENT" || directory !== directories[0]) return [];
         throw error;
       },
     );
@@ -370,7 +371,7 @@ export async function createBackup({
   paths,
   docker,
   directory,
-  previousDirectories,
+  allDirectories,
   settings,
   details,
   report,
@@ -379,7 +380,7 @@ export async function createBackup({
   paths: InstancePaths;
   docker: ComposeManager;
   directory: string;
-  previousDirectories: string[];
+  allDirectories: string[];
   settings: BackupSettings;
   details: BackupDetails;
   report?: ReportProgress | undefined;
@@ -400,7 +401,7 @@ export async function createBackup({
         (percent) => report?.("Compressing files", percent),
         { details, addons: paths.addons },
       );
-      await pruneBackups(previousDirectories, settings);
+      await pruneBackups(allDirectories, settings);
       return filename;
     } finally {
       await docker.console(id, paths, "save-on").catch(() => undefined);

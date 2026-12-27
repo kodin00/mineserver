@@ -53,18 +53,19 @@ The API service runs as root in the supplied Compose configuration to access the
 
 Edit `.env` before starting the panel. After changing settings, restart with `docker compose up -d`.
 
-| Setting                  | Default           | What it changes                                                            |
-| ------------------------ | ----------------- | -------------------------------------------------------------------------- |
-| `ADMIN_PASSWORD`         | `123456`          | Password used to sign in the first time. Change it after your first login. |
-| `PANEL_PORT`             | `8080`            | Port used to open the panel.                                               |
-| `MINESERVER_DATA_ROOT`   | `/opt/mineserver` | Where worlds, backups, and panel data are stored.                          |
-| `MINESERVER_BACKUP_ROOT` | (unset)           | Folder for all scheduled and manual backups, such as another disk.         |
-| `TZ`                     | `Asia/Jakarta`    | Time zone used for scheduled backups.                                      |
-| `COOKIE_SECURE`          | `false`           | Set to `true` when using HTTPS.                                            |
+| Setting                | Default           | What it changes                                                            |
+| ---------------------- | ----------------- | -------------------------------------------------------------------------- |
+| `ADMIN_PASSWORD`       | `123456`          | Password used to sign in the first time. Change it after your first login. |
+| `PANEL_PORT`           | `8080`            | Port used to open the panel.                                               |
+| `MINESERVER_DATA_ROOT` | `/opt/mineserver` | Where worlds, backups, and panel data are stored.                          |
+| `TZ`                   | `Asia/Jakarta`    | Time zone used for scheduled backups.                                      |
+| `COOKIE_SECURE`        | `false`           | Set to `true` when using HTTPS.                                            |
 
 ### Backup folder
 
-Backups are kept with each server's files unless you set `MINESERVER_BACKUP_ROOT` in `.env` and run `docker compose up -d`. Every server then gets its own subfolder there. To use a different folder for one server, set **Backup folder** in its **Settings** to a path inside `MINESERVER_BACKUP_ROOT`. Backups in the previous default folder stay listed; backups in an older custom folder stay on disk but are no longer listed. If the folder is on a removable or network disk, mount it before starting the panel.
+Backups are kept with each server's files until you choose a folder under **Settings** (the gear in the header) → **Backup folder**. Enter any full path on the host, such as `/mnt/backups`; the panel creates it, checks that it is writable, and shows the free space. Scheduled and manual backups of every server go there, each server in its own subfolder. To use a different folder for one server, set **Backup folder** in that server's **Settings**. Earlier backups stay where they are and remain listed.
+
+To make this possible, `compose.yaml` mounts the host's file system into the API container at `/host`. System folders such as `/etc` and `/usr` are refused. To remove this access, delete the `/:/host` volume and the `HOST_ROOT` line; backups then stay with each server's files.
 
 Backups also contain the server's panel settings and add-ons, which are filled in when you create a server from one. Image environment values are left out because they can hold API keys.
 

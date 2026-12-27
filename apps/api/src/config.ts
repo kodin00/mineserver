@@ -9,8 +9,18 @@ const EnvSchema = z.object({
     .default("development"),
   HOST: z.string().default("0.0.0.0"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
-  // Host folder for backups, mounted at the same path. Empty keeps backups
-  // next to each server's files.
+  // Where the host's file system is mounted in this container, so a backup
+  // folder can be chosen in the panel. Use "/" when not in a container.
+  HOST_ROOT: z
+    .string()
+    .trim()
+    .refine(
+      (value) => value === "" || path.isAbsolute(value),
+      "HOST_ROOT must be an absolute path",
+    )
+    .default(""),
+  // Default host folder for backups until one is chosen in the panel. Empty
+  // keeps backups next to each server's files.
   BACKUP_ROOT: z
     .string()
     .trim()

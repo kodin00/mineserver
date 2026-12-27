@@ -2,13 +2,18 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import {
   backupPath,
   listBackups,
   removeBackup,
   restoreBackup,
 } from "../backups.js";
-import { backupDirectories } from "../backup-location.js";
+import { backupLocations, checkBackupDirectory } from "../backup-location.js";
+import {
+  BackupDirectorySchema,
+  type BackupFolderSettings,
+} from "@mineserver/shared";
 import { instancePaths } from "../compose.js";
 import { config } from "../config.js";
 import type { AppContext } from "../app.js";
@@ -20,22 +25,41 @@ export async function backupsRoutes(
   context: AppContext,
 ): Promise<void> {
   const { store, docker, jobs } = context;
-  const directories = (row: ServerRow) =>
-    backupDirectories(
+  const locations = (row: ServerRow) =>
+    backupLocations(
+      store,
       row,
       instancePaths(config.instancesRoot, row.id),
       rowConfig(row).backups,
     );
+  const directories = async (row: ServerRow) =>
+    (await locations(row)).map((location) => location.path);
 
-  app.get("/api/settings/backups", async () => ({
-    root: config.BACKUP_ROOT || null,
-  }));
+  const settings = (freeBytes: number | null = null): BackupFolderSettings => ({
+    directory: store.getBackupSettings().directory,
+    // Used when the panel setting is empty.
+    fallback: config.BACKUP_ROOT || null,
+    available: Boolean(config.HOST_ROOT || config.BACKUP_ROOT),
+    freeBytes,
+  });
+
+  app.get("/api/settings/backups", async () => settings());
+
+  app.put("/api/settings/backups", async (request) => {
+    const { directory } = z
+      .object({ directory: BackupDirectorySchema })
+      .parse(request.body);
+    const effective = directory || config.BACKUP_ROOT;
+    const checked = effective ? await checkBackupDirectory(effective) : null;
+    store.setBackupDirectory(directory);
+    return settings(checked?.freeBytes);
+  });
 
   app.get<{ Params: { id: string } }>(
     "/api/servers/:id/backups",
     async (request) => {
       const row = requireServer(store, request.params.id);
-      return listBackups(directories(row));
+      return listBackups(await directories(row));
     },
   );
 
@@ -43,7 +67,7 @@ export async function backupsRoutes(
     "/api/servers/:id/backups/location",
     async (request) => {
       const row = requireServer(store, request.params.id);
-      return { directory: directories(row)[0] };
+      return { directory: (await locations(row))[0]!.hostPath };
     },
   );
 
@@ -52,7 +76,7 @@ export async function backupsRoutes(
     async (request, reply) => {
       const row = requireServer(store, request.params.id);
       const target = await backupPath(
-        directories(row),
+        await directories(row),
         request.params.filename,
       );
       const filename = path.basename(target);
@@ -77,12 +101,12 @@ export async function backupsRoutes(
       const row = requireServer(store, request.params.id);
       const filename = request.params.filename;
       const paths = instancePaths(config.instancesRoot, row.id);
-      const operation = jobs.runExclusive(row.id, "restore", (report) =>
+      const operation = jobs.runExclusive(row.id, "restore", async (report) =>
         restoreBackup(
           row.id,
           filename,
           paths,
-          directories(row),
+          await directories(row),
           docker,
           report,
         ),
@@ -96,7 +120,7 @@ export async function backupsRoutes(
     async (request) => {
       const row = requireServer(store, request.params.id);
       return jobs.mutations.runExclusive(row.id, "backup-delete", async () => {
-        await removeBackup(directories(row), request.params.filename);
+        await removeBackup(await directories(row), request.params.filename);
         return { ok: true };
       });
     },
