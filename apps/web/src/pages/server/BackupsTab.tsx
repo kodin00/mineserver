@@ -32,6 +32,21 @@ export function BackupsTab({
     kind: "restore" | "delete";
     file: BackupFile;
   } | null>(null);
+  const [location, setLocation] = useState("");
+  const configuredDirectory = server.config.backups.directory;
+  useEffect(() => {
+    let cancelled = false;
+    void api<{ directory: string }>(
+      `/api/servers/${server.id}/backups/location`,
+    )
+      .then((result) => {
+        if (!cancelled) setLocation(result.directory);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [server.id, configuredDirectory]);
   const load = useCallback(async () => {
     try {
       setFiles(await api<BackupFile[]>(`/api/servers/${server.id}/backups`));
@@ -147,6 +162,12 @@ export function BackupsTab({
             Scheduled at <code>{server.config.backups.cron}</code> · keeping{" "}
             {server.config.backups.retainCount} files for up to{" "}
             {server.config.backups.retainDays} days.
+            {location && (
+              <>
+                {" "}
+                Saved in <code>{location}</code>.
+              </>
+            )}
           </p>
         </div>
         <button

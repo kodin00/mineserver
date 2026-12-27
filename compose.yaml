@@ -18,6 +18,7 @@ services:
       HOST: 0.0.0.0
       PORT: 3001
       DATA_ROOT: ${MINESERVER_DATA_ROOT:-/opt/mineserver}
+      BACKUP_ROOT: ${MINESERVER_BACKUP_ROOT:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
@@ -45,6 +46,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${MINESERVER_DATA_ROOT:-/opt/mineserver}:${MINESERVER_DATA_ROOT:-/opt/mineserver}
+      # Same path inside and outside, like the data folder.
+      - ${MINESERVER_BACKUP_ROOT:-${MINESERVER_DATA_ROOT:-/opt/mineserver}/backups}:${MINESERVER_BACKUP_ROOT:-${MINESERVER_DATA_ROOT:-/opt/mineserver}/backups}
     mem_limit: 1g
     healthcheck:
       test:

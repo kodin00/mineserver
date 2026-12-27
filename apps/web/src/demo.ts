@@ -246,6 +246,8 @@ export async function demoFetch(
       ? result({ authenticated: true, csrfToken: "demo", role })
       : error("Sign in to the demo", 401);
   if (!loggedIn) return error("Sign in to the demo", 401);
+  if (url.pathname === "/api/settings/backups" && method === "GET")
+    return result({ root: null });
   if (url.pathname === "/api/activity" && method === "GET") return result([]);
   if (url.pathname === "/api/servers" && method === "GET")
     return result(servers);
@@ -399,6 +401,8 @@ export async function demoFetch(
     };
     return result(info);
   }
+  if (suffix === "backups/location" && method === "GET")
+    return result({ directory: "/opt/mineserver/backups/demo" });
   if (suffix === "backups" && method === "GET")
     return result(backupsByServer[server.id] ?? []);
   const files = filesByServer.get(server.id) ?? new Map<string, DemoFile>();

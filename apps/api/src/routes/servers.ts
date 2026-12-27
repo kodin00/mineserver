@@ -9,6 +9,7 @@ import {
   ServerConfigSchema,
   WhitelistActionSchema,
   addonKind,
+  type BackupDetails,
   type ServerActivity,
   type ServerConfig,
 } from "@mineserver/shared";
@@ -18,10 +19,11 @@ import {
   listAddons,
 } from "../addons.js";
 import {
-  createBackup,
-  extractBackupUpload,
-  isBackupFilename,
-} from "../backups.js";
+  assertBackupDirectory,
+  backupDirectories,
+} from "../backup-location.js";
+import { takeBackupDetails } from "../backup-details.js";
+import { extractBackupUpload, isBackupFilename } from "../backups.js";
 import { instancePaths, writeCompose } from "../compose.js";
 import { config } from "../config.js";
 import { resolveLevelName } from "../datapacks.js";
@@ -38,6 +40,7 @@ import {
   runPlayerAction,
   runWhitelistAction,
 } from "../players.js";
+import { runServerBackup } from "../server-backup.js";
 import { httpError, pathExists, randomToken, sha256 } from "../utils.js";
 
 const serverActions = [
@@ -140,6 +143,8 @@ export async function serversRoutes(
       const { acceptEula: _acceptEula, ...input } =
         CreateServerSchema.parse(body);
       let serverConfig: ServerConfig = input;
+      let details: BackupDetails | null = null;
+      assertBackupDirectory(serverConfig.backups.directory);
       if (store.getServerByPort(serverConfig.port)) {
         throw httpError(`Port ${serverConfig.port} is already assigned`, 409);
       }
@@ -149,6 +154,11 @@ export async function serversRoutes(
       try {
         if (upload) {
           await extractBackupUpload(upload.path, upload.filename, paths.data);
+          details = await takeBackupDetails(
+            paths.data,
+            paths.addons,
+            serverConfig,
+          );
           const levelName = await resolveLevelName(paths.data, serverConfig);
           const levelFile = await stat(
             path.join(paths.data, levelName, "level.dat"),
@@ -182,6 +192,14 @@ export async function serversRoutes(
         await rm(paths.root, { recursive: true, force: true });
         throw error;
       }
+      for (const source of details?.addonSources ?? []) {
+        try {
+          store.recordAddonSource({ ...source, server_id: id });
+        } catch (error) {
+          // The add-on itself is in place; only its update link is lost.
+          request.log.warn({ err: error }, "Could not restore add-on source");
+        }
+      }
       return reply
         .code(201)
         .send(await serverSummary(requireServer(store, id), docker));
@@ -198,6 +216,9 @@ export async function serversRoutes(
   app.put<{ Params: { id: string } }>("/api/servers/:id", async (request) => {
     const row = requireServer(store, request.params.id);
     const serverConfig = ServerConfigSchema.parse(request.body);
+    if (serverConfig.backups.directory !== rowConfig(row).backups.directory) {
+      assertBackupDirectory(serverConfig.backups.directory);
+    }
     if (store.getServerByPort(serverConfig.port, row.id)) {
       throw Object.assign(
         new Error(`Port ${serverConfig.port} is already assigned`),
@@ -265,13 +286,7 @@ export async function serversRoutes(
         store.markApplied(row.id);
         await rm(paths.backupMigrationMarker, { force: true });
       } else if (action === "backup") {
-        await createBackup(
-          row.id,
-          paths,
-          docker,
-          rowConfig(row).backups,
-          report,
-        );
+        return runServerBackup(store, docker, row, report);
       }
     });
     return reply.code(202).send(operation);
@@ -423,6 +438,13 @@ export async function serversRoutes(
       const paths = instancePaths(config.instancesRoot, row.id);
       await docker.down(row.id, paths).catch(() => undefined);
       if (request.query.permanent === "true") {
+        for (const directory of backupDirectories(
+          row,
+          paths,
+          rowConfig(row).backups,
+        )) {
+          await rm(directory, { recursive: true, force: true });
+        }
         await rm(paths.root, { recursive: true, force: true });
       } else if (await pathExists(paths.root)) {
         const archiveRoot = path.join(config.DATA_ROOT, "archived");

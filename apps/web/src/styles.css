@@ -519,6 +519,12 @@ textarea {
   margin-right: 3px;
 }
 
+.action-bar > .button {
+  flex: none;
+}
+.action-bar code {
+  overflow-wrap: anywhere;
+}
 .activity-bar {
   position: sticky;
   top: 68px;

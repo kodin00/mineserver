@@ -32,7 +32,7 @@ describe("ZIP backups", () => {
 
     expect((await readFile(zip)).subarray(0, 2).toString()).toBe("PK");
     expect(
-      (await listBackups(backups)).map((file) => file.name).sort(),
+      (await listBackups([backups])).map((file) => file.name).sort(),
     ).toEqual(["legacy.tgz", "server-2026-07-01.zip"]);
   });
 });

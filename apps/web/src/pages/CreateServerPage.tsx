@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Archive, ArrowLeft } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import type { ServerConfig, ServerSummary } from "@mineserver/shared";
+import { readBackupInfo } from "../backupArchive";
 import { api, formatBytes, jsonBody, upload } from "../api";
 import { Layout } from "../components/Layout";
 import { ServerForm, defaultServerConfig } from "../components/ServerForm";
@@ -13,6 +14,65 @@ export function CreateServerPage() {
   const [backup, setBackup] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [fileError, setFileError] = useState("");
+  const [suggested, setSuggested] = useState<Partial<ServerConfig> | null>(
+    null,
+  );
+  const [backupNote, setBackupNote] = useState("");
+  const latestBackup = useRef<File | null>(null);
+
+  async function usedPorts() {
+    const servers = await api<ServerSummary[]>("/api/servers");
+    return new Set(servers.map((server) => server.config.port));
+  }
+
+  async function fillFromBackup(file: File) {
+    setBackupNote("Reading the backup…");
+    const [info, ports] = await Promise.all([
+      readBackupInfo(file).catch(() => null),
+      usedPorts().catch(() => new Set<number>()),
+    ]);
+    // Another file may have been chosen while this one was being read.
+    if (latestBackup.current !== file) return;
+    const next: Partial<ServerConfig> = {
+      ...info?.settings,
+      ...(info?.type ? { type: info.type } : {}),
+      // Never fall back to "latest": it would upgrade the world for good.
+      version: info?.version ?? "",
+    };
+    const notes: string[] = [];
+    const missing = [
+      ...(info?.type ? [] : ["server type"]),
+      ...(info?.version ? [] : ["Minecraft version"]),
+    ];
+    if (info?.type || info?.version) {
+      notes.push(
+        `Detected ${[info.type, info.version].filter(Boolean).join(" · ")}.`,
+      );
+    }
+    if (missing.length) {
+      notes.push(
+        `Couldn't detect the ${missing.join(" or ")}. Choose what the old server used.`,
+      );
+    }
+    if (info?.settings) {
+      notes.push("The old server's settings are filled in below.");
+    }
+    if (next.port !== undefined && ports.has(next.port)) {
+      const taken = next.port;
+      let free = taken;
+      while (ports.has(free) && free < 65535) free += 1;
+      next.port = free;
+      next.publicAddress = "";
+      notes.push(`Port ${taken} is in use, so ${free} is suggested.`);
+    }
+    if (info?.omittedEnvironment.length) {
+      notes.push(
+        `Image environment values are not saved in backups. Set these again under Advanced: ${info.omittedEnvironment.join(", ")}.`,
+      );
+    }
+    setSuggested(next);
+    setBackupNote(notes.join(" "));
+  }
 
   function chooseBackup(files: FileList | null) {
     if (!files?.length) return;
@@ -27,6 +87,8 @@ export function CreateServerPage() {
     }
     setBackup(file);
     setFileError("");
+    latestBackup.current = file;
+    void fillFromBackup(file);
   }
 
   async function create(value: ServerConfig, acceptEula: boolean) {
@@ -37,6 +99,10 @@ export function CreateServerPage() {
       form.set("config", JSON.stringify(settings));
       form.set("backup", backup);
       setUploadPercent(0);
+      // Checked here so a port conflict does not surface after a long upload.
+      if ((await usedPorts()).has(value.port)) {
+        throw new Error(`Port ${value.port} is already assigned`);
+      }
       server = await upload<ServerSummary>(
         "/api/servers",
         form,
@@ -62,6 +128,7 @@ export function CreateServerPage() {
     >
       <ServerForm
         initial={defaultServerConfig}
+        suggested={suggested}
         submitLabel={backup ? "Create from backup" : "Create server"}
         savingLabel={
           !backup
@@ -142,9 +209,8 @@ export function CreateServerPage() {
               )}
               {backup && (
                 <div className="backup-picker-details">
-                  <small>
-                    Choose the original server type and Minecraft version below.
-                    The new server is created stopped.
+                  <small role="status">
+                    {backupNote} The new server is created stopped.
                   </small>
                   <button
                     type="button"
@@ -152,6 +218,8 @@ export function CreateServerPage() {
                     disabled={saving}
                     onClick={() => {
                       setBackup(null);
+                      setBackupNote("");
+                      latestBackup.current = null;
                       setFileError("");
                     }}
                   >
