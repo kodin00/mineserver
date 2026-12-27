@@ -18,10 +18,7 @@ import {
   ensureAddonsReadable,
   listAddons,
 } from "../addons.js";
-import {
-  assertBackupDirectory,
-  backupDirectories,
-} from "../backup-location.js";
+import { backupLocations, checkBackupDirectory } from "../backup-location.js";
 import { takeBackupDetails } from "../backup-details.js";
 import { extractBackupUpload, isBackupFilename } from "../backups.js";
 import { instancePaths, writeCompose } from "../compose.js";
@@ -144,7 +141,8 @@ export async function serversRoutes(
         CreateServerSchema.parse(body);
       let serverConfig: ServerConfig = input;
       let details: BackupDetails | null = null;
-      assertBackupDirectory(serverConfig.backups.directory);
+      if (serverConfig.backups.directory)
+        await checkBackupDirectory(serverConfig.backups.directory);
       if (store.getServerByPort(serverConfig.port)) {
         throw httpError(`Port ${serverConfig.port} is already assigned`, 409);
       }
@@ -216,8 +214,11 @@ export async function serversRoutes(
   app.put<{ Params: { id: string } }>("/api/servers/:id", async (request) => {
     const row = requireServer(store, request.params.id);
     const serverConfig = ServerConfigSchema.parse(request.body);
-    if (serverConfig.backups.directory !== rowConfig(row).backups.directory) {
-      assertBackupDirectory(serverConfig.backups.directory);
+    const previousDirectory = rowConfig(row).backups.directory;
+    if (serverConfig.backups.directory !== previousDirectory) {
+      if (serverConfig.backups.directory)
+        await checkBackupDirectory(serverConfig.backups.directory);
+      store.rememberBackupDirectory(previousDirectory);
     }
     if (store.getServerByPort(serverConfig.port, row.id)) {
       throw Object.assign(
@@ -438,12 +439,13 @@ export async function serversRoutes(
       const paths = instancePaths(config.instancesRoot, row.id);
       await docker.down(row.id, paths).catch(() => undefined);
       if (request.query.permanent === "true") {
-        for (const directory of backupDirectories(
+        for (const location of await backupLocations(
+          store,
           row,
           paths,
           rowConfig(row).backups,
         )) {
-          await rm(directory, { recursive: true, force: true });
+          await rm(location.path, { recursive: true, force: true });
         }
         await rm(paths.root, { recursive: true, force: true });
       } else if (await pathExists(paths.root)) {

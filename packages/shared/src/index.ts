@@ -35,25 +35,28 @@ const serverIconUrlSchema = z
     message: "Server icon URL must start with http:// or https://",
   });
 
+/** Absolute host folder, or empty for the default. */
+export const BackupDirectorySchema = z
+  .string()
+  .trim()
+  .max(1024)
+  .refine(
+    (value) =>
+      value === "" ||
+      (value.startsWith("/") &&
+        !value.includes("\0") &&
+        !value.split("/").includes("..")),
+    "Use a full path such as /mnt/backups",
+  )
+  .default("");
+
 export const BackupSettingsSchema = z.object({
   enabled: z.boolean().default(true),
   cron: z.string().trim().min(5).max(100).default("0 4 * * *"),
   retainDays: z.coerce.number().int().min(1).max(3650).default(7),
   retainCount: z.coerce.number().int().min(1).max(1000).default(14),
   /** Absolute folder for this server's backups; empty uses the default. */
-  directory: z
-    .string()
-    .trim()
-    .max(1024)
-    .refine(
-      (value) =>
-        value === "" ||
-        (value.startsWith("/") &&
-          !value.includes("\0") &&
-          !value.split("/").includes("..")),
-      "Use a full path such as /mnt/backups",
-    )
-    .default(""),
+  directory: BackupDirectorySchema,
 });
 export type BackupSettings = z.infer<typeof BackupSettingsSchema>;
 
@@ -386,6 +389,17 @@ export interface Operation {
   message: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface BackupFolderSettings {
+  /** Panel-wide host folder; empty when none is chosen. */
+  directory: string;
+  /** Used while `directory` is empty; null keeps backups with each server. */
+  fallback: string | null;
+  /** False when the panel's container cannot reach host folders. */
+  available: boolean;
+  /** Known right after saving. */
+  freeBytes: number | null;
 }
 
 /** Folder inside a backup archive that holds the panel's own records. */

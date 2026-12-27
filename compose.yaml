@@ -18,6 +18,7 @@ services:
       HOST: 0.0.0.0
       PORT: 3001
       DATA_ROOT: ${MINESERVER_DATA_ROOT:-/opt/mineserver}
+      HOST_ROOT: /host
       BACKUP_ROOT: ${MINESERVER_BACKUP_ROOT:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
@@ -46,8 +47,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${MINESERVER_DATA_ROOT:-/opt/mineserver}:${MINESERVER_DATA_ROOT:-/opt/mineserver}
-      # Same path inside and outside, like the data folder.
-      - ${MINESERVER_BACKUP_ROOT:-${MINESERVER_DATA_ROOT:-/opt/mineserver}/backups}:${MINESERVER_BACKUP_ROOT:-${MINESERVER_DATA_ROOT:-/opt/mineserver}/backups}
+      # Lets you choose any backup folder in the panel. The Docker socket above
+      # already gives this service full control of the host. rslave makes disks
+      # mounted later visible too; hosts without shared mounts need "rprivate".
+      - /:/host:${MINESERVER_HOST_PROPAGATION:-rslave}
     mem_limit: 1g
     healthcheck:
       test:

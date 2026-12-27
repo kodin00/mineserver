@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
+  DatabaseBackup,
   KeyRound,
   LoaderCircle,
   PackageSearch,
   ShieldCheck,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import type { MarketplaceSettings } from "@mineserver/shared";
-import { api, jsonBody } from "../api";
+import type {
+  BackupFolderSettings,
+  MarketplaceSettings,
+} from "@mineserver/shared";
+import { api, formatBytes, jsonBody } from "../api";
 import { useAuth } from "../auth";
 import { Switch } from "../components/FormControls";
 import { ErrorBanner, Layout } from "../components/Layout";
@@ -49,7 +53,7 @@ export function AccountPage() {
   return (
     <Layout
       title="Settings"
-      subtitle="Administrator password and mod marketplace access for this panel."
+      subtitle="Password, backup folder, player access, and mod marketplace for this panel."
       actions={
         <Link className="button ghost" to="/">
           <ArrowLeft size={17} /> Back
@@ -105,9 +109,107 @@ export function AccountPage() {
           password
         </button>
       </form>
+      <BackupFolderCard />
       <PlayerAccessCard />
       <MarketplaceSettingsCard />
     </Layout>
+  );
+}
+
+function BackupFolderCard() {
+  const [settings, setSettings] = useState<BackupFolderSettings | null>(null);
+  const [directory, setDirectory] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+
+  useEffect(() => {
+    void api<BackupFolderSettings>("/api/settings/backups")
+      .then((current) => {
+        setSettings(current);
+        setDirectory(current.directory);
+      })
+      .catch((caught: unknown) =>
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : "Unable to load the backup folder",
+        ),
+      );
+  }, []);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setSaved("");
+    try {
+      const next = await api<BackupFolderSettings>("/api/settings/backups", {
+        method: "PUT",
+        ...jsonBody({ directory }),
+      });
+      setSettings(next);
+      setDirectory(next.directory);
+      const folder = next.directory || next.fallback;
+      setSaved(
+        folder
+          ? `New backups go to ${folder}${next.freeBytes === null ? "" : ` (${formatBytes(next.freeBytes)} free)`}.`
+          : "New backups are kept with each server's files.",
+      );
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Unable to save the backup folder",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="account-card panel" onSubmit={(event) => void save(event)}>
+      <div className="account-icon">
+        <DatabaseBackup size={23} />
+      </div>
+      <div>
+        <h2>Backup folder</h2>
+        <p>
+          Where scheduled and manual backups of every server are saved. Each
+          server gets its own subfolder, and earlier backups stay listed.
+        </p>
+      </div>
+      {error && <ErrorBanner message={error} />}
+      {saved && (
+        <p className="notice-banner" role="status">
+          {saved}
+        </p>
+      )}
+      <label>
+        Folder on this machine
+        <input
+          value={directory}
+          disabled={!settings?.available}
+          placeholder={settings?.fallback ?? "/mnt/backups"}
+          maxLength={1024}
+          onChange={(event) => setDirectory(event.target.value)}
+        />
+        <small className="muted">
+          {settings && !settings.available
+            ? "The panel cannot reach host folders yet. Update compose.yaml to the latest version and recreate the panel."
+            : settings?.fallback
+              ? `Leave empty to use ${settings.fallback}.`
+              : "Enter a full path. Leave empty to keep backups with each server's files."}
+        </small>
+      </label>
+      <button
+        className="button primary"
+        disabled={saving || !settings?.available}
+      >
+        {saving && <LoaderCircle className="spin" size={17} />} Save backup
+        folder
+      </button>
+    </form>
   );
 }
 

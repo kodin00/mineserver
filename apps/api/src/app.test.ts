@@ -181,8 +181,10 @@ describe("running activity", () => {
 });
 
 describe("backup folder and contents", () => {
+  const originalHostRoot = config.HOST_ROOT;
   const originalBackupRoot = config.BACKUP_ROOT;
   afterEach(() => {
+    config.HOST_ROOT = originalHostRoot;
     config.BACKUP_ROOT = originalBackupRoot;
   });
 
@@ -193,10 +195,10 @@ describe("backup folder and contents", () => {
       down: vi.fn(async () => undefined),
     } as unknown as ComposeManager;
     const context = await fixture(docker);
-    config.BACKUP_ROOT = path.join(
-      path.dirname(config.instancesRoot),
-      "external",
-    );
+    config.HOST_ROOT = path.join(path.dirname(config.instancesRoot), "host");
+    config.BACKUP_ROOT = "";
+    const onHost = (directory: string) =>
+      path.join(config.HOST_ROOT, directory);
     const headers = {
       cookie: `ms_session=${context.sessionToken}`,
       "x-csrf-token": context.csrfToken,
@@ -230,53 +232,109 @@ describe("backup folder and contents", () => {
           headers,
         })
       ).json<Array<{ name: string }>>();
-    return { ...context, headers, paths, save, backup, list };
+    const choose = (directory: string) =>
+      context.app.inject({
+        method: "PUT",
+        url: "/api/settings/backups",
+        headers,
+        payload: { directory },
+      });
+    return { ...context, headers, paths, onHost, save, choose, backup, list };
   }
 
-  it("saves to the chosen folder and still lists earlier backups", async () => {
-    const { app, serverId, paths, headers, save, backup, list } =
+  const folder = "test-server-server-1";
+
+  it("lists every backup after the folder is changed in the panel", async () => {
+    const { app, serverId, paths, headers, onHost, ...actions } =
       await backupFixture();
     await mkdir(paths.backups, { recursive: true });
-    await writeFile(path.join(paths.backups, "old.zip"), "old");
-    const outside = await save({ directory: "/etc/backups" });
-    expect(outside.statusCode).toBe(400);
-    expect(outside.json().error).toContain(config.BACKUP_ROOT);
-    expect((await save({ directory: "../relative" })).statusCode).toBe(400);
+    await writeFile(path.join(paths.backups, "own.zip"), "own");
 
-    const directory = path.join(config.BACKUP_ROOT, "survival");
-    expect((await save({ directory })).statusCode).toBe(200);
-    await backup();
-    const folder = path.join(directory, "test-server-server-1");
-    const [created] = await readdir(folder);
-    expect(created).toMatch(/\.zip$/);
-    expect((await list()).map((file) => file.name).sort()).toEqual(
-      ["old.zip", created].sort(),
+    const chosen = await actions.choose("/mnt/first");
+    expect(chosen.statusCode, chosen.body).toBe(200);
+    expect(chosen.json()).toMatchObject({
+      directory: "/mnt/first",
+      available: true,
+      freeBytes: expect.any(Number),
+    });
+    expect(await readdir(onHost("/mnt/first"))).toEqual([]);
+    await actions.backup();
+    const [first] = await readdir(onHost(`/mnt/first/${folder}`));
+    expect(first).toMatch(/\.zip$/);
+
+    // A second panel folder, then a folder just for this server.
+    expect((await actions.choose("/mnt/second")).statusCode).toBe(200);
+    await mkdir(onHost(`/mnt/second/${folder}`), { recursive: true });
+    await writeFile(onHost(`/mnt/second/${folder}/second.zip`), "second");
+    expect(
+      (await actions.save({ directory: "/srv/survival" })).statusCode,
+    ).toBe(200);
+    await mkdir(onHost(`/srv/survival/${folder}`), { recursive: true });
+    await writeFile(onHost(`/srv/survival/${folder}/third.zip`), "third");
+    expect((await actions.save({ directory: "" })).statusCode).toBe(200);
+
+    expect((await actions.list()).map((file) => file.name).sort()).toEqual(
+      ["own.zip", first, "second.zip", "third.zip"].sort(),
     );
-    const removed = await app.inject({
-      method: "DELETE",
-      url: `/api/servers/${serverId}/backups/old.zip`,
+    const location = await app.inject({
+      method: "GET",
+      url: `/api/servers/${serverId}/backups/location`,
       headers,
     });
-    expect(removed.statusCode).toBe(200);
-    expect(await list()).toHaveLength(1);
+    expect(location.json()).toEqual({ directory: `/mnt/second/${folder}` });
 
     // Another server's folder next to it must survive a permanent delete.
-    const neighbour = path.join(directory, "other-12345678");
-    await mkdir(neighbour);
+    await mkdir(onHost("/mnt/first/other-12345678"));
     await app.inject({
       method: "DELETE",
       url: `/api/servers/${serverId}?permanent=true`,
       headers,
     });
-    expect(await readdir(directory)).toEqual(["other-12345678"]);
+    expect(await readdir(onHost("/mnt/first"))).toEqual(["other-12345678"]);
+    expect(await readdir(onHost("/srv/survival"))).toEqual([]);
     await app.close();
   });
 
-  it("does not write to a folder that is no longer mounted", async () => {
-    const { app, store, serverId, headers, save, list } = await backupFixture();
-    const directory = path.join(config.BACKUP_ROOT, "survival");
-    expect((await save({ directory })).statusCode).toBe(200);
-    config.BACKUP_ROOT = "";
+  it("refuses system folders, relative paths, and unwritable folders", async () => {
+    const { app, store, onHost, choose, save } = await backupFixture();
+    await mkdir(onHost("/mnt"), { recursive: true });
+    await symlink("/etc", onHost("/mnt/sneaky"));
+    await writeFile(onHost("/mnt/file"), "not a folder");
+    for (const directory of [
+      "/",
+      "/etc/backups",
+      "/usr",
+      "/mnt/../etc",
+      "mnt/backups",
+      "/mnt/sneaky/backups",
+      "/mnt/file/backups",
+      config.instancesRoot,
+    ]) {
+      expect((await choose(directory)).statusCode, directory).toBe(400);
+      expect((await save({ directory })).statusCode, directory).toBe(400);
+    }
+    expect(store.getBackupSettings().directory).toBe("");
+    await app.close();
+  });
+
+  it("follows the host's symbolic links instead of the container's", async () => {
+    const { app, onHost, choose, backup } = await backupFixture();
+    await mkdir(onHost("/mnt/disk"), { recursive: true });
+    await symlink("/mnt/disk", onHost("/backups"));
+    expect((await choose("/backups/minecraft")).statusCode).toBe(200);
+    await backup();
+    expect(await readdir(onHost(`/mnt/disk/minecraft/${folder}`))).toHaveLength(
+      1,
+    );
+    await app.close();
+  });
+
+  it("does not write to a folder the panel cannot reach", async () => {
+    const { app, store, serverId, headers, choose, list } =
+      await backupFixture();
+    expect((await choose("/mnt/backups")).statusCode).toBe(200);
+    config.HOST_ROOT = "";
+    expect((await choose("/mnt/backups")).statusCode).toBe(400);
     await app.inject({
       method: "POST",
       url: `/api/servers/${serverId}/actions/backup`,
@@ -286,15 +344,24 @@ describe("backup folder and contents", () => {
       .poll(() => store.listOperations(serverId)[0])
       .toMatchObject({
         status: "failed",
-        message: expect.stringContaining("MINESERVER_BACKUP_ROOT"),
+        message: expect.stringContaining("Update compose.yaml"),
       });
     expect(await list()).toEqual([]);
     await app.close();
   });
 
+  it("keeps using a BACKUP_ROOT set in the environment", async () => {
+    const { app, onHost, backup } = await backupFixture();
+    config.BACKUP_ROOT = "/mnt/from-env";
+    await backup();
+    expect(await readdir(onHost(`/mnt/from-env/${folder}`))).toHaveLength(1);
+    await app.close();
+  });
+
   it("carries add-ons and their sources, but no environment values", async () => {
-    const { app, store, serverId, headers, save, backup } =
+    const { app, store, serverId, headers, onHost, save, choose, backup } =
       await backupFixture();
+    await choose("/mnt/backups");
     await save({}, { advancedEnv: { CF_API_KEY: "do-not-store" } });
     store.recordAddonSource({
       server_id: serverId,
@@ -311,8 +378,8 @@ describe("backup folder and contents", () => {
       installed_at: new Date().toISOString(),
     });
     await backup();
-    const folder = path.join(config.BACKUP_ROOT, "test-server-server-1");
-    const archive = path.join(folder, (await readdir(folder))[0]!);
+    const saved = onHost(`/mnt/backups/${folder}`);
+    const archive = path.join(saved, (await readdir(saved))[0]!);
     const manifest = await runCommand("unzip", [
       "-p",
       archive,

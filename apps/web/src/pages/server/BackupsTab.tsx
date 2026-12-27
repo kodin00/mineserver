@@ -7,6 +7,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import type { BackupFile, ServerSummary } from "@mineserver/shared";
 import { useServerActivity } from "../../activity";
 import { api, formatBytes, isDemo } from "../../api";
@@ -165,7 +166,8 @@ export function BackupsTab({
             {location && (
               <>
                 {" "}
-                Saved in <code>{location}</code>.
+                Saved in <code>{location}</code>.{" "}
+                <Link to="/account">Change folder</Link>
               </>
             )}
           </p>
