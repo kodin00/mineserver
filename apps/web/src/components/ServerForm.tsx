@@ -62,6 +62,7 @@ const fieldLabels: Record<string, string> = {
   initMemory: "Initial RAM",
   maxMemory: "Maximum RAM",
   publicAddress: "Public address",
+  directory: "Backup folder",
 };
 
 // Sentinel dropdown value that reveals the free-text version input.
@@ -93,6 +94,34 @@ function useReleaseVersions() {
   return versions;
 }
 
+function useBackupRoot() {
+  const [root, setRoot] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    api<{ root: string | null }>("/api/settings/backups")
+      .then((settings) => {
+        if (active) setRoot(settings.root);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+  return root;
+}
+
+function numberTexts(config: ServerConfig): Record<NumberKey, string> {
+  return {
+    port: String(config.port),
+    viewDistance: String(config.viewDistance),
+    simulationDistance: String(config.simulationDistance),
+    maxPlayers: String(config.maxPlayers),
+    idleMinutes: String(config.autoSleep.idleMinutes),
+    retainDays: String(config.backups.retainDays),
+    retainCount: String(config.backups.retainCount),
+  };
+}
+
 // An empty field becomes NaN so validation reports it as "not a number"
 // instead of silently turning into 0 or falling back to a schema default.
 function parseNumber(text: string): number {
@@ -122,6 +151,7 @@ function describeError(error: unknown): string {
 
 export function ServerForm({
   initial,
+  suggested,
   submitLabel,
   savingLabel,
   beforeFields,
@@ -129,6 +159,8 @@ export function ServerForm({
   onSubmit,
 }: {
   initial: ServerConfig;
+  /** Values to fill in after the form is shown; a new object applies again. */
+  suggested?: Partial<ServerConfig> | null;
   submitLabel: string;
   savingLabel?: string;
   beforeFields?(saving: boolean): ReactNode;
@@ -149,19 +181,12 @@ export function ServerForm({
   );
   // Number inputs keep their raw text while editing so a field can be emptied
   // and retyped; the text is parsed on submit.
-  const [numbers, setNumbers] = useState<Record<NumberKey, string>>({
-    port: String(initial.port),
-    viewDistance: String(initial.viewDistance),
-    simulationDistance: String(initial.simulationDistance),
-    maxPlayers: String(initial.maxPlayers),
-    idleMinutes: String(initial.autoSleep.idleMinutes),
-    retainDays: String(initial.backups.retainDays),
-    retainCount: String(initial.backups.retainCount),
-  });
+  const [numbers, setNumbers] = useState(() => numberTexts(initial));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [eulaError, setEulaError] = useState(false);
   const releaseVersions = useReleaseVersions();
+  const backupRoot = useBackupRoot();
   // Set once the user picks "Custom version" or types in the custom field, so
   // the text input stays open even when the typed value matches a release.
   const [customVersionPinned, setCustomVersionPinned] = useState(false);
@@ -174,6 +199,21 @@ export function ServerForm({
   const customVersion =
     customVersionPinned ||
     !versionOptions.some((option) => option.value === value.version);
+
+  useEffect(() => {
+    if (!suggested) return;
+    setValue((current) => ({ ...current, ...suggested }));
+    // Suggestions carry either all saved settings or only type and version.
+    if (suggested.port !== undefined) {
+      setNumbers(numberTexts({ ...initial, ...suggested }));
+    }
+    if (suggested.customProperties) {
+      setCustomProperties(recordText(suggested.customProperties));
+      if (Object.keys(suggested.customProperties).length) setAdvancedOpen(true);
+    }
+    setCustomVersionPinned(false);
+    // `initial` only fills gaps in the merged object and never changes here.
+  }, [suggested]);
 
   function setNumber(key: NumberKey, text: string) {
     setNumbers((current) => ({ ...current, [key]: text }));
@@ -524,6 +564,25 @@ export function ServerForm({
               value={numbers.retainCount}
               onChange={(text) => setNumber("retainCount", text)}
             />
+          </label>
+          <label className="span-2">
+            Backup folder
+            <input
+              value={value.backups.directory}
+              disabled={!backupRoot && !value.backups.directory}
+              onChange={(event) =>
+                set("backups", {
+                  ...value.backups,
+                  directory: event.target.value,
+                })
+              }
+              placeholder={backupRoot ?? "Panel data folder"}
+            />
+            <small>
+              {backupRoot
+                ? `For scheduled and manual backups. Use a folder inside ${backupRoot}, or leave empty to use it directly. Each server gets its own subfolder.`
+                : "To save backups somewhere else, set MINESERVER_BACKUP_ROOT in the panel's .env file and recreate the panel."}
+            </small>
           </label>
         </div>
       </section>

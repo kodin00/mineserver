@@ -180,6 +180,168 @@ describe("running activity", () => {
   });
 });
 
+describe("backup folder and contents", () => {
+  const originalBackupRoot = config.BACKUP_ROOT;
+  afterEach(() => {
+    config.BACKUP_ROOT = originalBackupRoot;
+  });
+
+  async function backupFixture() {
+    const docker = {
+      console: vi.fn(async () => ({ stdout: "", stderr: "", code: 0 })),
+      status: vi.fn(async () => ({ state: "stopped", exists: false })),
+      down: vi.fn(async () => undefined),
+    } as unknown as ComposeManager;
+    const context = await fixture(docker);
+    config.BACKUP_ROOT = path.join(
+      path.dirname(config.instancesRoot),
+      "external",
+    );
+    const headers = {
+      cookie: `ms_session=${context.sessionToken}`,
+      "x-csrf-token": context.csrfToken,
+    };
+    const paths = instancePaths(config.instancesRoot, context.serverId);
+    await mkdir(path.join(paths.data, "world"), { recursive: true });
+    await writeFile(path.join(paths.data, "world", "level.dat"), "world");
+    const save = (backups: Record<string, unknown>, extra = {}) =>
+      context.app.inject({
+        method: "PUT",
+        url: `/api/servers/${context.serverId}`,
+        headers,
+        payload: { name: "Test server", type: "FABRIC", backups, ...extra },
+      });
+    const backup = async () => {
+      const started = await context.app.inject({
+        method: "POST",
+        url: `/api/servers/${context.serverId}/actions/backup`,
+        headers,
+      });
+      expect(started.statusCode, started.body).toBe(202);
+      await expect
+        .poll(() => context.store.listOperations(context.serverId)[0]?.status)
+        .toBe("succeeded");
+    };
+    const list = async () =>
+      (
+        await context.app.inject({
+          method: "GET",
+          url: `/api/servers/${context.serverId}/backups`,
+          headers,
+        })
+      ).json<Array<{ name: string }>>();
+    return { ...context, headers, paths, save, backup, list };
+  }
+
+  it("saves to the chosen folder and still lists earlier backups", async () => {
+    const { app, serverId, paths, headers, save, backup, list } =
+      await backupFixture();
+    await mkdir(paths.backups, { recursive: true });
+    await writeFile(path.join(paths.backups, "old.zip"), "old");
+    const outside = await save({ directory: "/etc/backups" });
+    expect(outside.statusCode).toBe(400);
+    expect(outside.json().error).toContain(config.BACKUP_ROOT);
+    expect((await save({ directory: "../relative" })).statusCode).toBe(400);
+
+    const directory = path.join(config.BACKUP_ROOT, "survival");
+    expect((await save({ directory })).statusCode).toBe(200);
+    await backup();
+    const folder = path.join(directory, "test-server-server-1");
+    const [created] = await readdir(folder);
+    expect(created).toMatch(/\.zip$/);
+    expect((await list()).map((file) => file.name).sort()).toEqual(
+      ["old.zip", created].sort(),
+    );
+    const removed = await app.inject({
+      method: "DELETE",
+      url: `/api/servers/${serverId}/backups/old.zip`,
+      headers,
+    });
+    expect(removed.statusCode).toBe(200);
+    expect(await list()).toHaveLength(1);
+
+    // Another server's folder next to it must survive a permanent delete.
+    const neighbour = path.join(directory, "other-12345678");
+    await mkdir(neighbour);
+    await app.inject({
+      method: "DELETE",
+      url: `/api/servers/${serverId}?permanent=true`,
+      headers,
+    });
+    expect(await readdir(directory)).toEqual(["other-12345678"]);
+    await app.close();
+  });
+
+  it("does not write to a folder that is no longer mounted", async () => {
+    const { app, store, serverId, headers, save, list } = await backupFixture();
+    const directory = path.join(config.BACKUP_ROOT, "survival");
+    expect((await save({ directory })).statusCode).toBe(200);
+    config.BACKUP_ROOT = "";
+    await app.inject({
+      method: "POST",
+      url: `/api/servers/${serverId}/actions/backup`,
+      headers,
+    });
+    await expect
+      .poll(() => store.listOperations(serverId)[0])
+      .toMatchObject({
+        status: "failed",
+        message: expect.stringContaining("MINESERVER_BACKUP_ROOT"),
+      });
+    expect(await list()).toEqual([]);
+    await app.close();
+  });
+
+  it("carries add-ons and their sources, but no environment values", async () => {
+    const { app, store, serverId, headers, save, backup } =
+      await backupFixture();
+    await save({}, { advancedEnv: { CF_API_KEY: "do-not-store" } });
+    store.recordAddonSource({
+      server_id: serverId,
+      filename: "example-mod.jar",
+      provider: "modrinth",
+      target: "addons",
+      project_type: "mod",
+      level_name: null,
+      project_id: "project",
+      project_title: "Example",
+      version_id: "version",
+      version_number: "1.0.0",
+      sha512: "hash",
+      installed_at: new Date().toISOString(),
+    });
+    await backup();
+    const folder = path.join(config.BACKUP_ROOT, "test-server-server-1");
+    const archive = path.join(folder, (await readdir(folder))[0]!);
+    const manifest = await runCommand("unzip", [
+      "-p",
+      archive,
+      ".mineserver-backup/server.json",
+    ]);
+    expect(manifest.stdout).toContain("CF_API_KEY");
+    expect(manifest.stdout).not.toContain("do-not-store");
+
+    const body = await serverBackupForm(archive, "backup.zip");
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/servers",
+      headers: { ...headers, "content-type": body.contentType },
+      payload: body.payload,
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    const { id } = response.json<{ id: string }>();
+    const target = instancePaths(config.instancesRoot, id);
+    expect((await listAddons(target.addons)).map((file) => file.name)).toEqual([
+      "example-mod.jar",
+    ]);
+    expect(await readdir(target.data)).toEqual(["world"]);
+    expect(store.listAddonSources(id)).toMatchObject([
+      { filename: "example-mod.jar", project_id: "project" },
+    ]);
+    await app.close();
+  });
+});
+
 describe("creating a server from a backup", () => {
   it.each(["zip", "tgz", "tar.gz"])(
     "restores a %s backup into a new stopped instance",

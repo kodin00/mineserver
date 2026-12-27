@@ -1,11 +1,11 @@
 import { CronExpressionParser } from "cron-parser";
 import { ServerConfigSchema, type ServerConfig } from "@mineserver/shared";
-import { createBackup } from "./backups.js";
 import { instancePaths } from "./compose.js";
 import { config } from "./config.js";
 import type { Store } from "./db.js";
 import type { ComposeManager } from "./docker.js";
 import type { JobRunner } from "./jobs.js";
+import { runServerBackup } from "./server-backup.js";
 import { pathExists } from "./utils.js";
 
 export class BackupScheduler {
@@ -103,13 +103,7 @@ export class BackupScheduler {
         // instead of silently skipping the backup.
         try {
           this.jobs.runExclusive(row.id, "scheduled-backup", (report) =>
-            createBackup(
-              row.id,
-              paths,
-              this.docker,
-              serverConfig.backups,
-              report,
-            ),
+            runServerBackup(this.store, this.docker, row, report),
           );
           this.lastRun.set(row.id, minute);
         } catch (error: any) {

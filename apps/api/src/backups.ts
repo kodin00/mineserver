@@ -6,7 +6,12 @@ import { createGunzip } from "node:zlib";
 import { extract } from "tar-stream";
 import { ZipArchive } from "archiver";
 import yauzl, { type Entry, type ZipFile } from "yauzl";
-import type { BackupFile, BackupSettings } from "@mineserver/shared";
+import {
+  backupDetailsFolder,
+  type BackupDetails,
+  type BackupFile,
+  type BackupSettings,
+} from "@mineserver/shared";
 import { config } from "./config.js";
 import type { InstancePaths } from "./compose.js";
 import type { ComposeManager } from "./docker.js";
@@ -235,6 +240,7 @@ export async function createZipFromDirectory(
   source: string,
   destination: string,
   onProgress?: (percent: number) => void,
+  panelFiles?: { details: BackupDetails; addons: string },
 ) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${crypto.randomUUID()}.partial`;
@@ -250,7 +256,9 @@ export async function createZipFromDirectory(
   });
   if (onProgress) {
     // Measured up front: archiver's own total keeps growing as it walks.
-    const totalBytes = await directoryBytes(source).catch(() => 0);
+    const totalBytes =
+      (await directoryBytes(source).catch(() => 0)) +
+      (panelFiles ? await directoryBytes(panelFiles.addons).catch(() => 0) : 0);
     onProgress(0);
     archive.on("progress", ({ fs }) => {
       if (totalBytes > 0) {
@@ -262,8 +270,23 @@ export async function createZipFromDirectory(
   }
   archive.pipe(output);
   archive.directory(source, false, (entry) =>
-    entry.type === "symlink" ? false : entry,
+    entry.type === "symlink" ||
+    (panelFiles && entry.name.split("/")[0] === backupDetailsFolder)
+      ? false
+      : entry,
   );
+  if (panelFiles) {
+    archive.append(JSON.stringify(panelFiles.details, null, 2), {
+      name: `${backupDetailsFolder}/server.json`,
+    });
+    if (await pathExists(panelFiles.addons)) {
+      archive.directory(
+        panelFiles.addons,
+        `${backupDetailsFolder}/addons`,
+        (entry) => (entry.type === "symlink" ? false : entry),
+      );
+    }
+  }
   try {
     await Promise.all([archive.finalize(), completed]);
     await rename(temporary, destination);
@@ -276,27 +299,60 @@ export async function createZipFromDirectory(
   }
 }
 
-export async function listBackups(directory: string): Promise<BackupFile[]> {
-  await mkdir(directory, { recursive: true });
-  const entries = await readdir(directory, { withFileTypes: true });
-  return Promise.all(
-    entries
-      .filter((entry) => entry.isFile() && isBackupFilename(entry.name))
-      .map(async (entry) => {
-        const info = await stat(path.join(directory, entry.name));
-        return {
-          name: entry.name,
-          size: info.size,
-          createdAt: info.mtime.toISOString(),
-        };
-      }),
-  ).then((files) =>
-    files.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+/** Lists the archives in all of a server's backup folders, newest first. */
+async function findBackups(
+  directories: string[],
+): Promise<Array<BackupFile & { path: string }>> {
+  const found = new Map<string, BackupFile & { path: string }>();
+  for (const directory of directories) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      },
+    );
+    for (const entry of entries) {
+      if (!entry.isFile() || !isBackupFilename(entry.name)) continue;
+      if (found.has(entry.name)) continue;
+      const target = path.join(directory, entry.name);
+      const info = await stat(target);
+      found.set(entry.name, {
+        name: entry.name,
+        size: info.size,
+        createdAt: info.mtime.toISOString(),
+        path: target,
+      });
+    }
+  }
+  return [...found.values()].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
   );
 }
 
-async function pruneBackups(directory: string, settings: BackupSettings) {
-  const files = await listBackups(directory);
+export async function listBackups(
+  directories: string[],
+): Promise<BackupFile[]> {
+  return (await findBackups(directories)).map(
+    ({ path: _path, ...file }) => file,
+  );
+}
+
+/** Resolves an existing backup by name, or fails with 404. */
+export async function backupPath(
+  directories: string[],
+  filename: string,
+): Promise<string> {
+  const safe = safeFilename(filename);
+  if (!isBackupFilename(safe)) throw httpError("Invalid backup file", 400);
+  for (const directory of directories) {
+    const target = path.join(directory, safe);
+    if (await pathExists(target)) return target;
+  }
+  throw httpError("Backup not found", 404);
+}
+
+async function pruneBackups(directories: string[], settings: BackupSettings) {
+  const files = await findBackups(directories);
   const cutoff = Date.now() - settings.retainDays * 24 * 60 * 60_000;
   await Promise.all(
     files
@@ -305,22 +361,34 @@ async function pruneBackups(directory: string, settings: BackupSettings) {
           index >= settings.retainCount ||
           new Date(file.createdAt).getTime() < cutoff,
       )
-      .map((file) => rm(path.join(directory, file.name), { force: true })),
+      .map((file) => rm(file.path, { force: true })),
   );
 }
 
-export async function createBackup(
-  id: string,
-  paths: InstancePaths,
-  docker: ComposeManager,
-  settings: BackupSettings,
-  report?: ReportProgress,
-): Promise<string> {
+export async function createBackup({
+  id,
+  paths,
+  docker,
+  directory,
+  previousDirectories,
+  settings,
+  details,
+  report,
+}: {
+  id: string;
+  paths: InstancePaths;
+  docker: ComposeManager;
+  directory: string;
+  previousDirectories: string[];
+  settings: BackupSettings;
+  details: BackupDetails;
+  report?: ReportProgress | undefined;
+}): Promise<string> {
   if (activeBackups.has(id))
     throw httpError("A backup is already running", 400);
   activeBackups.add(id);
   try {
-    await mkdir(paths.backups, { recursive: true });
+    await mkdir(directory, { recursive: true });
     report?.("Saving the world");
     await docker.console(id, paths, "save-off");
     try {
@@ -328,10 +396,11 @@ export async function createBackup(
       const filename = `${id}-${backupStamp()}.zip`;
       await createZipFromDirectory(
         paths.data,
-        path.join(paths.backups, filename),
+        path.join(directory, filename),
         (percent) => report?.("Compressing files", percent),
+        { details, addons: paths.addons },
       );
-      await pruneBackups(paths.backups, settings);
+      await pruneBackups(previousDirectories, settings);
       return filename;
     } finally {
       await docker.console(id, paths, "save-on").catch(() => undefined);
@@ -341,31 +410,28 @@ export async function createBackup(
   }
 }
 
-export async function removeBackup(directory: string, filename: string) {
-  const safe = safeFilename(filename);
-  if (!isBackupFilename(safe)) throw httpError("Invalid backup file", 400);
-  const target = path.join(directory, safe);
-  if (!(await pathExists(target))) throw httpError("Backup not found", 404);
-  await rm(target);
+export async function removeBackup(directories: string[], filename: string) {
+  await rm(await backupPath(directories, filename));
 }
 
 export async function restoreBackup(
   id: string,
   filename: string,
   paths: InstancePaths,
+  directories: string[],
   docker: ComposeManager,
   report?: ReportProgress,
 ) {
-  const safe = safeFilename(filename);
-  if (!isBackupFilename(safe)) throw httpError("Invalid backup file", 400);
-  const backup = path.join(paths.backups, safe);
-  if (!(await pathExists(backup))) throw httpError("Backup not found", 404);
+  const backup = await backupPath(directories, filename);
   const state = await docker.status(id, paths);
   if (state.state !== "stopped")
     throw httpError("Stop the server before restoring a backup", 400);
 
   const stamp = backupStamp();
-  const safety = path.join(paths.backups, `pre-restore-${stamp}.zip`);
+  const safety = path.join(
+    directories[0] ?? paths.backups,
+    `pre-restore-${stamp}.zip`,
+  );
   const staging = path.join(paths.root, `.restore-${crypto.randomUUID()}`);
   const rollback = path.join(paths.root, `.rollback-${stamp}`);
   await mkdir(staging, { recursive: false });
@@ -375,7 +441,7 @@ export async function restoreBackup(
       report?.("Creating a safety snapshot", percent),
     );
     report?.("Extracting the backup");
-    if (safe.toLowerCase().endsWith(".zip")) {
+    if (backup.toLowerCase().endsWith(".zip")) {
       await extractZip(backup, staging);
     } else {
       await runCommand(
@@ -384,6 +450,11 @@ export async function restoreBackup(
         { timeoutMs: 60 * 60_000 },
       );
     }
+    // The server keeps its current panel settings and add-ons.
+    await rm(path.join(staging, backupDetailsFolder), {
+      recursive: true,
+      force: true,
+    });
     await docker.down(id, paths).catch(() => undefined);
     // Flag-based swap with rollback (same pattern as world import): if either
     // rename fails mid-swap, put the original data directory back so a failed

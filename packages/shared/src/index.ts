@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export * from "./server-type.js";
 import { ServerTypeSchema, type ServerType } from "./server-type.js";
+import { MarketplaceProjectTypeSchema } from "./modrinth.js";
 
 export const gameModes = [
   "survival",
@@ -39,6 +40,20 @@ export const BackupSettingsSchema = z.object({
   cron: z.string().trim().min(5).max(100).default("0 4 * * *"),
   retainDays: z.coerce.number().int().min(1).max(3650).default(7),
   retainCount: z.coerce.number().int().min(1).max(1000).default(14),
+  /** Absolute folder for this server's backups; empty uses the default. */
+  directory: z
+    .string()
+    .trim()
+    .max(1024)
+    .refine(
+      (value) =>
+        value === "" ||
+        (value.startsWith("/") &&
+          !value.includes("\0") &&
+          !value.split("/").includes("..")),
+      "Use a full path such as /mnt/backups",
+    )
+    .default(""),
 });
 export type BackupSettings = z.infer<typeof BackupSettingsSchema>;
 
@@ -83,6 +98,7 @@ export const ServerConfigSchema = z
       cron: "0 4 * * *",
       retainDays: 7,
       retainCount: 14,
+      directory: "",
     }),
     autoSleep: AutoSleepSettingsSchema.default({
       enabled: false,
@@ -371,6 +387,41 @@ export interface Operation {
   createdAt: string;
   updatedAt: string;
 }
+
+/** Folder inside a backup archive that holds the panel's own records. */
+export const backupDetailsFolder = ".mineserver-backup";
+
+const addonSourceName = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((value) => !/[\\/\0]/.test(value) && value !== "." && value !== "..");
+
+export const BackupDetailsSchema = z.object({
+  format: z.literal(1),
+  /** Everything but image environment values and the backup folder. */
+  config: z.object({ type: ServerTypeSchema }).loose(),
+  omittedEnvironment: z.array(z.string().max(200)).max(500).default([]),
+  addonSources: z
+    .array(
+      z.object({
+        filename: addonSourceName,
+        provider: z.string().max(50),
+        target: z.enum(["addons", "datapacks"]),
+        project_type: MarketplaceProjectTypeSchema,
+        level_name: addonSourceName.nullable(),
+        project_id: z.string().max(100),
+        project_title: z.string().max(500),
+        version_id: z.string().max(100),
+        version_number: z.string().max(200),
+        sha512: z.string().max(128),
+        installed_at: z.string().max(50),
+      }),
+    )
+    .max(5000)
+    .default([]),
+});
+export type BackupDetails = z.infer<typeof BackupDetailsSchema>;
 
 /** A change that is running on a server right now. */
 export interface ServerActivity {

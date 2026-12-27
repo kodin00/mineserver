@@ -9,6 +9,16 @@ const EnvSchema = z.object({
     .default("development"),
   HOST: z.string().default("0.0.0.0"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  // Host folder for backups, mounted at the same path. Empty keeps backups
+  // next to each server's files.
+  BACKUP_ROOT: z
+    .string()
+    .trim()
+    .refine(
+      (value) => value === "" || path.isAbsolute(value),
+      "BACKUP_ROOT must be an absolute path",
+    )
+    .default(""),
   DATA_ROOT: z.string().default(path.resolve(process.cwd(), "runtime")),
   ADMIN_PASSWORD: z.string().min(6).default(DEFAULT_ADMIN_PASSWORD),
   SESSION_TTL_HOURS: z.coerce.number().positive().default(24),
