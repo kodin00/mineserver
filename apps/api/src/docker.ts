@@ -63,6 +63,10 @@ export class ComposeManager {
         "-d",
         "--remove-orphans",
         "--no-build",
+        // Recreating stops the server first. Compose kills it after 10
+        // seconds by default, which can cut off a world save.
+        "-t",
+        "120",
         ...(forceRecreate ? ["--force-recreate"] : []),
       ],
       10 * 60_000,

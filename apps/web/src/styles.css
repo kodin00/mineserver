@@ -518,6 +518,14 @@ textarea {
 .notice-banner strong {
   margin-right: 3px;
 }
+.pending-changes > svg,
+.pending-changes > .button {
+  flex: none;
+}
+.pending-changes > span {
+  flex: 1;
+  min-width: 0;
+}
 
 .action-bar > .button {
   flex: none;
@@ -2391,6 +2399,10 @@ label small,
     align-items: flex-start;
     flex-wrap: wrap;
   }
+  .pending-changes {
+    flex-wrap: wrap;
+  }
+  .pending-changes > .button,
   .runtime-error-banner .button {
     width: 100%;
   }

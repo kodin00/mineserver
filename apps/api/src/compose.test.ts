@@ -162,6 +162,8 @@ describe("compose lifecycle commands", () => {
       instancePaths("/opt/mineserver/instances", "abc"),
     );
     expect(docker.calls[0]).toContain("--force-recreate");
+    // Gives the world time to save before the old container is killed.
+    expect(docker.calls[0]!.join(" ")).toContain("-t 120");
     expect(docker.calls[0]).toContain("--no-build");
   });
 

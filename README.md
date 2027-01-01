@@ -142,7 +142,7 @@ git pull
 docker compose up -d --build
 ```
 
-After an upgrade, open the panel and apply or restart each existing server once if it is marked as awaiting apply.
+After an upgrade, open each server in the panel. If a banner says changes are not active yet, click **Restart and apply** in it. The normal **Restart** button does not apply saved settings.
 
 ### Recovering from a data-directory permission error
 

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
-  Blocks,
   Boxes,
   DatabaseBackup,
   FolderTree,
@@ -21,6 +20,7 @@ import type { ServerSummary } from "@mineserver/shared";
 import { useAuth } from "../auth";
 import { api } from "../api";
 import { ErrorBanner, Layout, StatusDot } from "../components/Layout";
+import { PendingChangesBanner } from "../components/PendingChangesBanner";
 import { OverviewTab } from "./server/OverviewTab";
 import { ConsoleTab } from "./server/ConsoleTab";
 import { ModsTab } from "./server/ModsTab";
@@ -183,13 +183,7 @@ export function ServerPage() {
         </div>
       )}
       {role === "admin" && server.restartRequired && (
-        <div className="notice-banner">
-          <Blocks size={19} />
-          <span>
-            <strong>Changes are waiting.</strong> Apply them when you are ready
-            to recreate the server.
-          </span>
-        </div>
+        <PendingChangesBanner key={server.id} server={server} refresh={load} />
       )}
       <nav className="tabs">
         {visibleTabs.map(([key, label, Icon]) => (
