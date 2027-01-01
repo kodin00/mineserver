@@ -2255,6 +2255,34 @@ describe("modrinth marketplace", () => {
   });
 });
 
+describe("automatic start setting", () => {
+  it("saves without leaving a change to apply", async () => {
+    const docker = {
+      status: async () => ({ state: "running", exists: true }),
+    } as unknown as ComposeManager;
+    const { app, store, serverId, sessionToken, csrfToken } =
+      await fixture(docker);
+    store.markApplied(serverId);
+    const saved = JSON.parse(store.getServer(serverId)!.config_json);
+    const response = await app.inject({
+      method: "PUT",
+      url: `/api/servers/${serverId}`,
+      headers: {
+        cookie: `ms_session=${sessionToken}`,
+        "x-csrf-token": csrfToken,
+      },
+      payload: { ...saved, autoStart: true },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      config: { ...saved, autoStart: true },
+      restartRequired: false,
+    });
+    await app.close();
+    store.db.close();
+  });
+});
+
 describe("player access and mod requests", () => {
   it("enforces a player allowlist and hides server secrets", async () => {
     const docker = {

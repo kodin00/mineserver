@@ -77,6 +77,7 @@ Changing `ADMIN_PASSWORD` after the first login has no effect—the password is 
 
 - Run Vanilla, Paper, Fabric, Forge, or NeoForge servers
 - Start, stop, and restart servers; view live logs; send console commands
+- Start chosen servers automatically after the machine or VPS restarts
 - Sleep empty servers after a configurable delay and wake them when a player joins
 - Browse Modrinth from inside the panel and install mods, plugins, or datapacks in one click
 - Upload plugins or mods as JAR files or ZIP archives
@@ -87,6 +88,12 @@ Changing `ADMIN_PASSWORD` after the first login has no effect—the password is 
 - Import a world ZIP, or just the world from a server backup ZIP, with upload progress
 - Prepare a world ZIP in the World tab and download it when it’s ready
 - Create one-time download links for installed add-ons
+
+## Start after a machine restart
+
+Turn on **Start automatically after a machine restart** in a server's settings. When the machine or VPS boots, the panel starts that server, even if it was stopped before the restart. Saving the switch does not require restarting Minecraft. Restarting or updating only the panel, or only Docker, does not start servers.
+
+Docker itself must start at boot (`sudo systemctl enable docker` on most Linux machines), and the panel must have been running before the restart.
 
 ## Wake on join
 

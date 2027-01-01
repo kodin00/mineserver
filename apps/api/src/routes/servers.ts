@@ -18,6 +18,7 @@ import {
   ensureAddonsReadable,
   listAddons,
 } from "../addons.js";
+import { startServer } from "../auto-start.js";
 import { backupLocations, checkBackupDirectory } from "../backup-location.js";
 import { takeBackupDetails } from "../backup-details.js";
 import { extractBackupUpload, isBackupFilename } from "../backups.js";
@@ -233,10 +234,18 @@ export async function serversRoutes(
       "server-config-update",
       async () => {
         const current = rowConfig(row);
-        const { publicAddress: _oldAddress, ...oldSettings } = current;
-        const { publicAddress: _newAddress, ...newSettings } = serverConfig;
+        const {
+          publicAddress: _oldAddress,
+          autoStart: _oldAutoStart,
+          ...oldSettings
+        } = current;
+        const {
+          publicAddress: _newAddress,
+          autoStart: _newAutoStart,
+          ...newSettings
+        } = serverConfig;
         if (JSON.stringify(oldSettings) === JSON.stringify(newSettings)) {
-          store.updatePublicAddress(row.id, serverConfig.publicAddress);
+          store.updatePanelOnlySettings(row.id, serverConfig);
           return serverSummary(store.getServer(row.id)!, docker);
         }
         store.updateServer(row.id, serverConfig);
@@ -260,20 +269,11 @@ export async function serversRoutes(
       throw httpError(`Unknown action: ${action}`, 400);
     }
     const operation = jobs.runExclusive(row.id, action, async (report) => {
-      if (
-        ["run", "start", "rebuild", "apply", "restart", "pull"].includes(action)
-      ) {
+      if (["rebuild", "apply", "restart", "pull"].includes(action)) {
         await ensureAddonsReadable(paths.addons);
       }
       if (action === "run" || action === "start") {
-        const runtime = await docker.status(row.id, paths);
-        await docker.startExisting(row.id, paths);
-        // With no existing container, Compose creates one from the current
-        // file. Otherwise --no-recreate deliberately leaves changes pending.
-        if (!runtime.exists) {
-          store.markApplied(row.id);
-          await rm(paths.backupMigrationMarker, { force: true });
-        }
+        await startServer(store, docker, row.id);
       } else if (action === "rebuild" || action === "apply") {
         await docker.rebuild(row.id, paths);
         store.markApplied(row.id);

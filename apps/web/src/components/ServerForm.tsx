@@ -426,6 +426,25 @@ export function ServerForm({
 
       <section className="form-section">
         <div className="section-heading">
+          <h2>Automatic start</h2>
+          <p>
+            Bring this server back after your machine or VPS restarts, even if
+            it was stopped before.
+          </p>
+        </div>
+        <div className="form-grid">
+          <Switch
+            className="toggle-row span-2"
+            checked={value.autoStart}
+            onChange={(autoStart) => set("autoStart", autoStart)}
+          >
+            Start automatically after a machine restart
+          </Switch>
+        </div>
+      </section>
+
+      <section className="form-section">
+        <div className="section-heading">
           <h2>On-demand server</h2>
           <p>
             Keep a lightweight Minecraft listener online while the game
