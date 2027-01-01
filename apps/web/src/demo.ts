@@ -400,6 +400,7 @@ export async function demoFetch(
     if (["actions/rebuild", "actions/apply", "actions/pull"].includes(suffix)) {
       server.appliedRevision = server.revision;
       server.restartRequired = false;
+      server.state = "running";
     }
     return result({});
   }
