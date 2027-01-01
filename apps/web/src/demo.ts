@@ -372,8 +372,16 @@ export async function demoFetch(
   if (!suffix && method === "PUT" && role === "admin") {
     const parsed = ServerConfigSchema.safeParse(body);
     if (!parsed.success) return error("Invalid server settings.", 400);
-    const { publicAddress: _old, ...oldSettings } = server.config;
-    const { publicAddress: _new, ...newSettings } = parsed.data;
+    const {
+      publicAddress: _oldAddress,
+      autoStart: _oldAutoStart,
+      ...oldSettings
+    } = server.config;
+    const {
+      publicAddress: _newAddress,
+      autoStart: _newAutoStart,
+      ...newSettings
+    } = parsed.data;
     if (JSON.stringify(oldSettings) !== JSON.stringify(newSettings)) {
       server.revision += 1;
       server.restartRequired = true;

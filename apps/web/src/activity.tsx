@@ -14,6 +14,7 @@ import { useAuth } from "./auth";
 const labels: Record<string, string> = {
   run: "Starting server",
   start: "Starting server",
+  "auto-start": "Starting server",
   stop: "Stopping server",
   restart: "Restarting server",
   rebuild: "Rebuilding container",

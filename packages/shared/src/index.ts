@@ -103,6 +103,8 @@ export const ServerConfigSchema = z
       retainCount: 14,
       directory: "",
     }),
+    /** Start this server after the host machine restarts. */
+    autoStart: z.boolean().default(false),
     autoSleep: AutoSleepSettingsSchema.default({
       enabled: false,
       idleMinutes: 10,

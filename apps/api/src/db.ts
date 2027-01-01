@@ -737,15 +737,23 @@ export class Store {
     }
   }
 
-  updatePublicAddress(id: string, address: string) {
+  /** Saves settings the container does not use, so nothing awaits apply. */
+  updatePanelOnlySettings(
+    id: string,
+    settings: Pick<ServerConfig, "publicAddress" | "autoStart">,
+  ) {
+    const patch = JSON.stringify({
+      publicAddress: settings.publicAddress,
+      autoStart: settings.autoStart,
+    });
     this.db
       .prepare(
         `UPDATE servers SET
-      config_json=json_set(config_json, '$.publicAddress', ?),
-      applied_config_json=json_set(applied_config_json, '$.publicAddress', ?),
+      config_json=json_patch(config_json, ?),
+      applied_config_json=json_patch(applied_config_json, ?),
       updated_at=? WHERE id=?`,
       )
-      .run(address, address, new Date().toISOString(), id);
+      .run(patch, patch, new Date().toISOString(), id);
   }
 
   touchServerRevision(id: string) {

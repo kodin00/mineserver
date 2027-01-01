@@ -1,4 +1,5 @@
 import { buildApp } from "./app.js";
+import { autoStartServers } from "./auto-start.js";
 import { createContext } from "./startup.js";
 import { config, DEFAULT_ADMIN_PASSWORD } from "./config.js";
 
@@ -8,7 +9,8 @@ if (config.ADMIN_PASSWORD === DEFAULT_ADMIN_PASSWORD) {
   );
 }
 
-const { app, jobs } = await buildApp(await createContext());
+const context = await createContext();
+const { app, jobs } = await buildApp(context);
 
 const shutdown = async (signal: string) => {
   app.log.info({ signal }, "Shutting down");
@@ -23,3 +25,6 @@ process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 
 await app.listen({ host: config.HOST, port: config.PORT });
+await autoStartServers(context).catch((error) => {
+  app.log.error({ err: error }, "Could not auto-start servers");
+});
