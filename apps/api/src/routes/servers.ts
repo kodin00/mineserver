@@ -40,6 +40,7 @@ import {
 } from "../players.js";
 import { runServerBackup } from "../server-backup.js";
 import { httpError, pathExists, randomToken, sha256 } from "../utils.js";
+import { adoptLoneWorld } from "../worlds.js";
 
 const serverActions = [
   "run",
@@ -159,6 +160,7 @@ export async function serversRoutes(
             serverConfig,
           );
           const levelName = await resolveLevelName(paths.data, serverConfig);
+          if (!details) await adoptLoneWorld(paths, levelName);
           const levelFile = await stat(
             path.join(paths.data, levelName, "level.dat"),
           ).catch((error: NodeJS.ErrnoException) => {
@@ -168,7 +170,7 @@ export async function serversRoutes(
           });
           if (!levelFile?.isFile()) {
             throw httpError(
-              `The archive is missing ${levelName}/level.dat. Choose a server backup from the Backups tab and check any level-name override.`,
+              `The archive is missing ${levelName}/level.dat. Choose a server backup from the Backups tab, or a ZIP of one world folder, and check any level-name override.`,
               400,
             );
           }

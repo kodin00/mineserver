@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Archive, ArrowLeft } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import type { ServerConfig, ServerSummary } from "@mineserver/shared";
-import { readBackupInfo } from "../backupArchive";
+import { readBackupInfo, type BackupInfo } from "../backupArchive";
 import { api, formatBytes, jsonBody, upload } from "../api";
 import { Layout } from "../components/Layout";
 import { ServerForm, defaultServerConfig } from "../components/ServerForm";
@@ -18,6 +18,7 @@ export function CreateServerPage() {
     null,
   );
   const [backupNote, setBackupNote] = useState("");
+  const [kind, setKind] = useState<BackupInfo["kind"]>("backup");
   const latestBackup = useRef<File | null>(null);
 
   async function usedPorts() {
@@ -26,13 +27,15 @@ export function CreateServerPage() {
   }
 
   async function fillFromBackup(file: File) {
-    setBackupNote("Reading the backup…");
+    setBackupNote("Reading the file…");
     const [info, ports] = await Promise.all([
       readBackupInfo(file).catch(() => null),
       usedPorts().catch(() => new Set<number>()),
     ]);
     // Another file may have been chosen while this one was being read.
     if (latestBackup.current !== file) return;
+    const world = info?.kind === "world";
+    setKind(info?.kind ?? "backup");
     const next: Partial<ServerConfig> = {
       ...info?.settings,
       ...(info?.type ? { type: info.type } : {}),
@@ -46,15 +49,27 @@ export function CreateServerPage() {
     ];
     if (info?.type || info?.version) {
       notes.push(
-        `Detected ${[info.type, info.version].filter(Boolean).join(" · ")}.`,
+        `Detected ${[world && "world", info.type, info.version].filter(Boolean).join(" · ")}.`,
       );
     }
     if (missing.length) {
       notes.push(
-        `Couldn't detect the ${missing.join(" or ")}. Choose what the old server used.`,
+        `Couldn't detect the ${missing.join(" or ")}. Choose what the ${world ? "world" : "old server"} used.`,
       );
     }
-    if (info?.settings) {
+    if (world) {
+      if (Object.keys(info.settings ?? {}).length) {
+        notes.push("Its name, game mode, and difficulty are filled in below.");
+      }
+      if (info.type && info.type !== "VANILLA" && info.type !== "PAPER") {
+        notes.push(
+          "Add the same mods before the first start, or modded blocks and items are lost.",
+        );
+      }
+      notes.push(
+        "Keep Online authentication on so players keep their inventory.",
+      );
+    } else if (info?.settings) {
       notes.push("The old server's settings are filled in below.");
     }
     if (next.port !== undefined && ports.has(next.port)) {
@@ -82,10 +97,13 @@ export function CreateServerPage() {
       !file ||
       !/\.(zip|tgz|tar\.gz)$/i.test(file.name)
     ) {
-      setFileError("Choose one server backup ZIP, .tgz, or .tar.gz file.");
+      setFileError(
+        "Choose one world ZIP or server backup (ZIP, TGZ, or TAR.GZ).",
+      );
       return;
     }
     setBackup(file);
+    setKind("backup");
     setFileError("");
     latestBackup.current = file;
     void fillFromBackup(file);
@@ -129,26 +147,30 @@ export function CreateServerPage() {
       <ServerForm
         initial={defaultServerConfig}
         suggested={suggested}
-        submitLabel={backup ? "Create from backup" : "Create server"}
+        submitLabel={backup ? `Create from ${kind}` : "Create server"}
         savingLabel={
           !backup
             ? "Creating server…"
             : uploadPercent < 100
-              ? `Uploading backup… ${uploadPercent}%`
-              : "Unpacking backup…"
+              ? `Uploading ${kind}… ${uploadPercent}%`
+              : `Unpacking ${kind}…`
         }
         beforeFields={(saving) => (
           <section className="form-section">
             <div className="section-heading">
-              <h2>Start from a backup</h2>
-              <p>Optional. Use an archive downloaded from the Backups tab.</p>
+              <h2>Start from a world or backup</h2>
+              <p>
+                Optional. For a single-player world, select it in Minecraft,
+                choose Edit, then Make Backup, and use that ZIP. Archives from
+                the Backups tab work too.
+              </p>
             </div>
             <div className="backup-picker">
               <input
                 ref={inputRef}
                 type="file"
                 accept=".zip,.tgz,.tar.gz"
-                aria-label="Server backup file"
+                aria-label="World or server backup file"
                 hidden
                 disabled={saving}
                 onChange={(event) => {
@@ -182,12 +204,14 @@ export function CreateServerPage() {
               >
                 <Archive size={25} aria-hidden="true" />
                 <strong>
-                  {backup ? backup.name : "Drop a backup here or browse files"}
+                  {backup
+                    ? backup.name
+                    : "Drop a world or backup here, or browse files"}
                 </strong>
                 <span>
                   {backup
                     ? `${formatBytes(backup.size)} · Click to replace`
-                    : "ZIP, TGZ, or TAR.GZ"}
+                    : "World ZIP, or backup ZIP, TGZ, or TAR.GZ"}
                 </span>
               </button>
               {fileError && (
@@ -223,7 +247,7 @@ export function CreateServerPage() {
                       setFileError("");
                     }}
                   >
-                    Remove backup
+                    Remove file
                   </button>
                 </div>
               )}
