@@ -83,11 +83,21 @@ Changing `ADMIN_PASSWORD` after the first login has no effect—the password is 
 - Upload plugins or mods as JAR files or ZIP archives
 - Browse and safely edit server configuration files
 - Create, download, schedule, restore, and retain ZIP backups
-- Create a stopped server by dropping or browsing for a backup archive on the create-server form
+- Create a stopped server from a single-player world or a server backup on the create-server form
 - See running backups, restores, and other server changes with live progress on every page
 - Import a world ZIP, or just the world from a server backup ZIP, with upload progress
 - Prepare a world ZIP in the World tab and download it when it’s ready
 - Create one-time download links for installed add-ons
+
+## Start from a single-player world
+
+1. In Minecraft, select the world, choose **Edit**, then **Make Backup**. The ZIP is saved in `.minecraft/backups`. You can also zip the world's folder from `.minecraft/saves` yourself, with the world closed.
+2. In the panel, open **Create a server** and drop the ZIP under **Start from a world or backup**.
+3. Check the server type and Minecraft version that are filled in, then create the server. It is created stopped.
+
+For a modded world, add the same mods before the first start; without them, Minecraft removes modded blocks and items. Keep **Online authentication** on so players are recognized by their Minecraft account and keep their inventory.
+
+To put a world into a server you already have, use that server's **World** tab.
 
 ## Start after a machine restart
 

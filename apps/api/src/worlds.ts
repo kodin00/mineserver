@@ -469,6 +469,38 @@ export async function extractInspectedWorld(
   }
 }
 
+/**
+ * Finds the world when extracted files are one world folder, such as a
+ * single-player save, instead of a server. Wrapper folders are looked through.
+ */
+async function loneWorldFolder(data: string): Promise<string | null> {
+  let folder = data;
+  for (;;) {
+    const entries = (await readdir(folder, { withFileTypes: true })).filter(
+      (entry) => !benignPath(entry.name),
+    );
+    const has = (name: string) =>
+      entries.some((entry) => entry.isFile() && entry.name === name);
+    if (has("server.properties")) return null;
+    if (has("level.dat")) return folder;
+    if (entries.length !== 1 || !entries[0]!.isDirectory()) return null;
+    folder = path.join(folder, entries[0]!.name);
+  }
+}
+
+/** Moves a lone extracted world to where the server will load it from. */
+export async function adoptLoneWorld(paths: InstancePaths, levelName: string) {
+  const world = await loneWorldFolder(paths.data);
+  const target = resolveWithin(paths.data, levelName);
+  if (!world || world === target) return;
+  // The world can be the data folder itself, so it has to leave it first.
+  const staging = path.join(paths.root, `.world-${crypto.randomUUID()}`);
+  await rename(world, staging);
+  await rm(paths.data, { recursive: true, force: true });
+  await mkdir(paths.data);
+  await rename(staging, target);
+}
+
 async function directorySummary(directory: string): Promise<{
   size: number;
   modifiedAt: string;

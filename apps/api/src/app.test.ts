@@ -480,14 +480,70 @@ describe("creating a server from a backup", () => {
     },
   );
 
-  it("rejects a world-only ZIP and removes the upload and partial instance", async () => {
+  it.each([
+    ["the world's files", "", "zip"],
+    ["a world folder", "My World/", "zip"],
+    ["a folder named like the active world", "world/", "zip"],
+    ["nested wrapper folders", "saves/My World/", "zip"],
+    ["a compressed tar", "My World/", "tgz"],
+  ])(
+    "starts from a single-player world: %s",
+    async (_label, folder, extension) => {
+      const docker = {
+        status: vi.fn(async () => ({ state: "stopped", exists: false })),
+      } as unknown as ComposeManager;
+      const { app, sessionToken, csrfToken } = await fixture(docker);
+      const source = path.join(path.dirname(config.instancesRoot), "source");
+      const world = path.join(source, folder);
+      await mkdir(path.join(world, "region"), { recursive: true });
+      await writeFile(path.join(world, "level.dat"), "world");
+      await writeFile(path.join(world, "region", "r.0.0.mca"), "chunks");
+      await mkdir(path.join(source, "__MACOSX"));
+      await writeFile(path.join(source, "__MACOSX", "._level.dat"), "junk");
+      const archive = `${source}.${extension}`;
+      if (extension === "zip") await createZipFromDirectory(source, archive);
+      else await runCommand("tar", ["-czf", archive, "-C", source, "."]);
+
+      const body = await serverBackupForm(archive, `My World.${extension}`);
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/servers",
+        headers: {
+          cookie: `ms_session=${sessionToken}`,
+          "x-csrf-token": csrfToken,
+          "content-type": body.contentType,
+        },
+        payload: body.payload,
+      });
+      expect(response.statusCode, response.body).toBe(201);
+      const result = response.json();
+      expect(result.config.customProperties).toEqual({ "level-name": "world" });
+      const target = instancePaths(config.instancesRoot, result.id);
+      expect(
+        await readFile(
+          path.join(target.data, "world", "region", "r.0.0.mca"),
+          "utf8",
+        ),
+      ).toBe("chunks");
+      if (folder !== "world/")
+        expect(await readdir(target.data)).toEqual(["world"]);
+      expect(await readdir(target.root)).not.toContainEqual(
+        expect.stringMatching(/^\.world-/),
+      );
+      await app.close();
+    },
+  );
+
+  it("rejects an archive with several worlds and removes the upload and partial instance", async () => {
     const { app, store, serverId, sessionToken, csrfToken } = await fixture();
-    const world = path.join(config.instancesRoot, serverId, "world-export");
-    await mkdir(world);
-    await writeFile(path.join(world, "level.dat"), "world");
-    const archive = path.join(world, "..", "world.zip");
-    await createZipFromDirectory(world, archive);
-    const body = await serverBackupForm(archive, "world.zip");
+    const source = path.join(path.dirname(config.instancesRoot), "saves");
+    for (const name of ["First", "Second"]) {
+      await mkdir(path.join(source, name), { recursive: true });
+      await writeFile(path.join(source, name, "level.dat"), "world");
+    }
+    const archive = `${source}.zip`;
+    await createZipFromDirectory(source, archive);
+    const body = await serverBackupForm(archive, "saves.zip");
     const response = await app.inject({
       method: "POST",
       url: "/api/servers",
@@ -499,7 +555,7 @@ describe("creating a server from a backup", () => {
       payload: body.payload,
     });
     expect(response.statusCode).toBe(400);
-    expect(response.json().error).toContain("Backups tab");
+    expect(response.json().error).toContain("one world folder");
     expect(store.listServers()).toHaveLength(1);
     expect(await readdir(config.instancesRoot)).toEqual([serverId]);
     expect(await readdir(config.tempRoot)).toEqual([]);

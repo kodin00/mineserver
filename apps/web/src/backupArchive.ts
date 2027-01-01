@@ -2,6 +2,9 @@ import {
   BackupDetailsSchema,
   ServerConfigSchema,
   backupDetailsFolder,
+  difficulties,
+  gameModes,
+  serverTypes,
   type BackupDetails,
   type ServerConfig,
   type ServerType,
@@ -12,9 +15,10 @@ import {
  * file list and a few small files are read, so size does not matter.
  */
 export interface BackupInfo {
+  kind: "backup" | "world";
   type: ServerType | null;
   version: string | null;
-  /** Panel settings, present in backups made since they are recorded. */
+  /** Panel settings saved in a backup, or the few a world itself has. */
   settings: Partial<ServerConfig> | null;
   omittedEnvironment: string[];
 }
@@ -125,10 +129,26 @@ async function readEntry(
   return entry.method === 8 ? decompress(data, "deflate-raw") : null;
 }
 
-/** Finds Data.Version.Name in Minecraft's binary level.dat format. */
-export function levelVersion(buffer: ArrayBuffer): string | null {
+export interface LevelInfo {
+  version: string | null;
+  name: string | null;
+  gameMode: ServerConfig["gameMode"] | null;
+  difficulty: ServerConfig["difficulty"] | null;
+  /** Software that has opened the world, such as "vanilla" or "fabric". */
+  brands: string[];
+}
+
+/** Reads the useful parts of Minecraft's binary level.dat format. */
+export function readLevel(buffer: ArrayBuffer): LevelInfo {
   const data = new DataView(buffer);
   const decoder = new TextDecoder();
+  const info: LevelInfo = {
+    version: null,
+    name: null,
+    gameMode: null,
+    difficulty: null,
+    brands: [],
+  };
   let at = 0;
   const text = () => {
     const length = data.getUint16(at);
@@ -138,13 +158,19 @@ export function levelVersion(buffer: ArrayBuffer): string | null {
   };
   const sizes: Record<number, number> = { 1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8 };
   const arrays: Record<number, number> = { 7: 1, 11: 4, 12: 8 };
-  let found: string | null = null;
   function read(type: number, path: string) {
-    if (sizes[type]) at += sizes[type];
-    else if (arrays[type]) at += 4 + data.getInt32(at) * arrays[type];
+    if (sizes[type]) {
+      if (type === 3 && path === "/Data/GameType")
+        info.gameMode = gameModes[data.getInt32(at)] ?? null;
+      if (type === 1 && path === "/Data/Difficulty")
+        info.difficulty = difficulties[data.getInt8(at)] ?? null;
+      at += sizes[type];
+    } else if (arrays[type]) at += 4 + data.getInt32(at) * arrays[type];
     else if (type === 8) {
       const value = text();
-      if (path === "/Data/Version/Name") found = value;
+      if (path === "/Data/Version/Name") info.version = value;
+      if (path === "/Data/LevelName") info.name = value;
+      if (path === "/Data/ServerBrands[]") info.brands.push(value);
     } else if (type === 9) {
       const itemType = data.getUint8(at);
       const count = data.getInt32(at + 1);
@@ -158,15 +184,50 @@ export function levelVersion(buffer: ArrayBuffer): string | null {
         if (childType === 0) return;
         const name = text();
         read(childType, `${path}/${name}`);
-        if (found !== null) return;
       }
     } else throw new Error("Invalid level.dat");
   }
-  if (data.getUint8(at) !== 10) return null;
-  at += 1;
-  text();
-  read(10, "");
-  return found;
+  try {
+    if (data.getUint8(at) !== 10) return info;
+    at += 1;
+    text();
+    read(10, "");
+  } catch {
+    // Keep what was read before the unusual part.
+  }
+  return info;
+}
+
+/** Null when unknown or when several mod loaders have opened the world. */
+export function typeFromBrands(brands: string[]): ServerType | null {
+  const known = new Set(
+    brands
+      .map((brand) => brand.toUpperCase())
+      .filter((brand) => serverTypes.includes(brand as ServerType)),
+  ) as Set<ServerType>;
+  // Worlds that gained mods later also keep their earlier vanilla brand.
+  if (known.size > 1) known.delete("VANILLA");
+  return known.size === 1 ? [...known][0]! : null;
+}
+
+/**
+ * Path prefix of the world when the archive is one world folder, such as a
+ * single-player save, instead of a server. Mirrors what the API accepts.
+ */
+export function loneWorldRoot(names: Iterable<string>): string | null {
+  const files = [...names].filter(
+    (name) =>
+      !name.endsWith("/") &&
+      !name.startsWith("__MACOSX/") &&
+      !/(?:^|\/)(?:\.DS_Store|Thumbs\.db)$/.test(name),
+  );
+  const root = files
+    .filter((name) => /(?:^|\/)level\.dat$/.test(name))
+    .map((name) => name.slice(0, -"level.dat".length))
+    .sort((a, b) => a.length - b.length)[0];
+  if (root === undefined || files.includes(`${root}server.properties`))
+    return null;
+  return files.every((name) => name.startsWith(root)) ? root : null;
 }
 
 const typeMarkers: Array<[ServerType, RegExp]> = [
@@ -226,15 +287,32 @@ export async function readBackupInfo(file: Blob): Promise<BackupInfo> {
     /^level-name=(.+)$/m
       .exec((await textOf("server.properties")) ?? "")?.[1]
       ?.trim() || "world";
-  let worldVersion: string | null = null;
+  // Backups with panel records are never a lone world, whatever else they hold.
+  const worldRoot = details ? null : loneWorldRoot(entries.keys());
+  let level: LevelInfo | null = null;
   try {
-    const level = await readEntry(file, entries.get(`${levelName}/level.dat`));
-    if (level)
-      worldVersion = levelVersion(
-        await (await decompress(level, "gzip")).arrayBuffer(),
-      );
+    const packed = await readEntry(
+      file,
+      entries.get(`${worldRoot ?? `${levelName}/`}level.dat`),
+    );
+    if (packed)
+      level = readLevel(await (await decompress(packed, "gzip")).arrayBuffer());
   } catch {
     // An unusual level.dat only means the version has to be chosen by hand.
+  }
+  if (worldRoot !== null) {
+    const name = level?.name?.trim().slice(0, 64).trim();
+    return {
+      kind: "world",
+      type: typeFromBrands(level?.brands ?? []),
+      version: level?.version ?? null,
+      settings: {
+        ...(name ? { name } : {}),
+        ...(level?.gameMode ? { gameMode: level.gameMode } : {}),
+        ...(level?.difficulty ? { difficulty: level.difficulty } : {}),
+      },
+      omittedEnvironment: [],
+    };
   }
   // "LATEST" may be newer today than when the backup was made; the version the
   // world was last saved with is exact.
@@ -243,8 +321,9 @@ export async function readBackupInfo(file: Blob): Promise<BackupInfo> {
       ? settings.version
       : null;
   return {
+    kind: "backup",
     type: settings?.type ?? detectServerType(entries.keys()),
-    version: savedVersion ?? worldVersion,
+    version: savedVersion ?? level?.version ?? null,
     settings,
     omittedEnvironment: details?.omittedEnvironment ?? [],
   };
